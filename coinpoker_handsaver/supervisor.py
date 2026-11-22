@@ -1,0 +1,174 @@
+"""Ties the watcher, storage and table keeper together and keeps them alive."""
+import logging
+import os
+import threading
+import time
+
+from .config import app_dir, resolve_log_path
+from .drain import Drain
+from .hands import Assembler
+from .logwatch import LogWatcher
+from .storage import HandStore, State
+from .tables import TableKeeper
+
+
+class Supervisor:
+    def __init__(self, config, logger=None):
+        self.config = config
+        self.log = logger or logging.getLogger("handsaver")
+        self.state = State(config.state_file)
+        self.drain = Drain(config, self.log)
+        self.store = HandStore(config, self.state, self.log, drain=self.drain)
+        self.asm = Assembler(self.store.save, self.state.is_saved)
+        self.log_path = None
+        self.watcher = None
+        self.keeper = TableKeeper(config, self.state, self.log,
+                                  log_path=self.config.log_path)
+        self.stop_event = threading.Event()
+        self.monitor_thread = None
+        self.paused = False
+        self._persist_thread = None
+
+    def start(self):
+        app_dir().mkdir(parents=True, exist_ok=True)
+        self.config.hands_dir.mkdir(parents=True, exist_ok=True)
+        self.config.ndjson_file.parent.mkdir(parents=True, exist_ok=True)
+
+        self.log_path = resolve_log_path(self.config)
+        if not self.log_path:
+            self.log.error("CoinPoker log not found. Set log_path in config.json.")
+            self.log.error("Candidates checked include %%APPDATA%%\\CoinPoker\\logs\\main.log")
+        else:
+            self.log.info("using log: %s", self.log_path)
+            self.keeper.log_path = str(self.log_path)
+            if self.keeper._cdp:
+                from pathlib import Path
+                self.keeper._cdp.log_path = Path(self.log_path)
+            self.watcher = LogWatcher(
+                self.log_path, self._on_line, self.state, self.log,
+                poll_interval=self.config.poll_interval_seconds,
+                backfill_on_first_run=self.config.backfill_on_first_run,
+            )
+            if not self._resume_open_hand():
+                self.watcher.start()
+
+        self.keeper.start()
+        self.drain.start()
+
+        self._persist_thread = threading.Thread(target=self._persist_loop,
+                                                name="state-persist", daemon=True)
+        self._persist_thread.start()
+        self.monitor_thread = threading.Thread(target=self._monitor_loop,
+                                               name="supervisor", daemon=True)
+        self.monitor_thread.start()
+
+    def _on_line(self, line):
+        if self.paused:
+            return
+        try:
+            self.asm.feed_line(line)
+        except Exception as e:
+            self.log.exception("failed to process log line: %s", e)
+
+    def _resume_open_hand(self):
+        """No-op placeholder: open-but-unfinished hands are flushed at shutdown.
+
+        Keeping partially assembled hands across restarts is unnecessary because
+        the log backfill (or stored offset) replays them on the next start.
+        """
+        return False
+
+    def _persist_loop(self):
+        while not self.stop_event.wait(5):
+            try:
+                self.state.persist()
+            except Exception as e:
+                self.log.error("state persist failed: %s", e)
+
+    def _monitor_loop(self):
+        """Restart worker threads and keep looking for a log that wasn't there."""
+        while not self.stop_event.wait(10):
+            if self.paused:
+                continue
+            try:
+                if not self._watcher_alive():
+                    if not self.log_path or not os.path.exists(self.log_path):
+                        found = resolve_log_path(self.config)
+                        if found:
+                            self.log.info("log appeared: %s", found)
+                            self.log_path = found
+                    if self.log_path and os.path.exists(self.log_path):
+                        if not self.watcher or not self.watcher.log_path == self.log_path:
+                            from .logwatch import LogWatcher
+                            self.watcher = LogWatcher(
+                                self.log_path, self._on_line, self.state, self.log,
+                                poll_interval=self.config.poll_interval_seconds,
+                                backfill_on_first_run=self.config.backfill_on_first_run,
+                            )
+                        self.log.warning("starting/restarting log watcher")
+                        self.watcher.start()
+                if (self.config.tables.enabled and self.keeper.thread and
+                        not self.keeper.thread.is_alive()):
+                    self.log.warning("table keeper stopped unexpectedly; restarting")
+                    self.keeper.start()
+                if (self.drain.enabled and self.drain.thread and
+                        not self.drain.thread.is_alive()):
+                    self.log.warning("log drain stopped unexpectedly; restarting")
+                    self.drain.thread = None
+                    self.drain.start()
+            except Exception as e:
+                self.log.error("supervisor monitor error: %s", e)
+
+    def stop(self):
+        self.stop_event.set()
+        if self.watcher:
+            self.watcher.stop()
+        self.keeper.stop()
+        try:
+            self.asm.flush_all()
+        except Exception as e:
+            self.log.error("final flush failed: %s", e)
+        self.state.persist(force=True)
+        # Stop last: the flush may have spooled more hands for the worker.
+        self.drain.stop()
+        self.log.info("stopped. hands saved this session: %d", self.store.count)
+
+    def set_paused(self, paused):
+        self.paused = bool(paused)
+        self.log.info("saving %s", "paused" if self.paused else "resumed")
+
+    def backfill_now(self):
+        """One-shot parse of the current log (uses the same dedup state)."""
+        if not self.log_path:
+            self.log_path = resolve_log_path(self.config)
+        if not self.log_path or not os.path.exists(self.log_path):
+            self.log.error("log not found: %s", self.log_path)
+            return 0
+        before = self.store.count
+        with open(self.log_path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.strip():
+                    self._on_line(line)
+        self.asm.flush_all()
+        self.state.persist(force=True)
+        saved = self.store.count - before
+        self.log.info("backfill saved %d hands", saved)
+        return saved
+
+    def status(self):
+        s = self.store.stats()
+        s.update({
+            "running": not self.stop_event.is_set(),
+            "paused": self.paused,
+            "log_path": str(self.log_path) if self.log_path else None,
+            "log_status": self.watcher.status if self.watcher else "no log",
+            "log_error": self.watcher.error if self.watcher else None,
+            "lines_seen": self.watcher.lines_seen if self.watcher else 0,
+            "tables": self.keeper.stats(),
+            "drain": self.drain.stats(),
+        })
+        return s
+
+    # Convenience for the monitor thread.
+    def _watcher_alive(self):
+        return bool(self.watcher and self.watcher.thread and self.watcher.thread.is_alive())

@@ -1,0 +1,26 @@
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller output
+build/
+dist/
+*.spec
+
+# Runtime data produced by the app (not source)
+hands.ndjson
+hands/
+drain-queue/
+
+# Local config can contain an API token - keep it out of git
+config.json
+*.log
+watcher.out
+watcher.err
+
+# OS / editor noise
+.DS_Store
+*.swp
