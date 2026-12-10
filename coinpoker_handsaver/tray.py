@@ -39,6 +39,17 @@ def run_tray(supervisor, logger, hidden=False):
         return "{} - {} hands; {} tables".format(mode, s["session_saved"], tables)
 
     def setup(ic):
+        # pystray leaves the icon hidden when a setup callback is given; it is
+        # our job to show it. Do it in `finally` so a bug building the menu
+        # still leaves a visible (if menu-less) icon instead of a ghost process.
+        try:
+            _build(ic)
+        except Exception:
+            logger.exception("tray menu setup failed")
+        finally:
+            ic.visible = True
+
+    def _build(ic):
         ic.title = status_text()
 
         def setting(name, value):
