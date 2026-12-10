@@ -17,7 +17,8 @@ This is the productionised version of the original PoC. It adds:
   `miniGameTypeId` is used to label the variant (PLO4/PLO5/PLO6, NLH,
   Super Hold'em, Six Plus), with a room-name fallback.
 - **Rotation-safe tailing** — reopens the log when electron-log rolls it over.
-- **Persistent dedup state** — restarts and crashes never duplicate hands.
+- **Persistent dedup state** — restarts and crashes never duplicate hands
+  (an append-only, capped index, so it stays fast after millions of hands).
 - **Resilient supervisor** — restarts worker threads if they die.
 - **System tray app** — start/stop, pause, backfill, open folders, toggle
   auto-start, and configure table behaviour from the menu, with a status title.
@@ -29,7 +30,17 @@ This is the productionised version of the original PoC. It adds:
 
 ## Quick start on Windows
 
-### Option A — standalone `.exe` (recommended)
+### Option A — download the built `.exe` (recommended)
+
+Every push is built by GitHub Actions. Open the repository's **Actions** tab,
+pick the latest run and download the **CoinPokerHandSaver** artifact; tagged
+versions (`v2.1.0`, ...) are also published under **Releases**, and the app
+tells you when a newer release exists.
+
+Run the exe, then open **Settings...** from the tray icon and tick
+**Start at Windows login**.
+
+### Option A2 — build it yourself
 
 1. Copy this folder to the Windows PC.
 2. Double-click **`build.bat`**. It installs Python deps and produces
@@ -182,25 +193,47 @@ or scroll to `"relative": "window"` with fractional `x`/`y`, or adjust
 > send your machine into a click loop. If it can't find the window it logs a
 > warning and gives up on that attempt.
 
-## Tray menu
+## Tray icon and menu
 
-- **Pause / resume saving**
-- **Enable / disable table keeper**
-- **Tables** — max open tables (incl. Custom…), games, auto-open on start,
-  reopen closed tables, refresh now
-- **Client** — auto-launch CoinPoker, set executable path
-- **Backfill now** — parse the current log without restarting
-- **Open hands folder** / **Open log**
-- **Toggle auto-start at login**
+The icon's colour is the app's health: **green** all good, **yellow** needs a
+look (no hands for a while, drain backlog, lobby didn't load), **red** broken
+(log not found, drain token rejected), **grey** paused. When something goes
+wrong (and when it recovers) you get a Windows notification; hover the icon
+for a one-line summary.
+
+The menu starts with live status: problems, hands saved this session and how
+long ago the last one was, open tables vs. target (and why it's short), and
+the log-drain queue. Below that:
+
+- **Pause / Resume saving**
+- **Open tables now**
+- **Settings...** (also: left-click the icon) — one window for everything:
+  auto-start, notifications, tables to keep open, PLO/NLH, CoinPoker path,
+  log drain endpoint/token with a **Send test hand** button, per-hand files
+- **Open hands folder** / **Open app log**
+- **Log drain** — send a test hand, resend all saved hands, resume after a
+  token rejection
+- **Help** — **Export diagnostics...** (zip of logs, crash reports, redacted
+  config and status, saved to the Desktop), re-read the whole CoinPoker log,
+  check for updates
 - **Exit** — flushes open hands and saves state before quitting
+
+With **PLO and NLH** selected and a table limit, the limit is split evenly
+between the two (PLO gets the odd one); if one game has too few tables in the
+lobby, the other fills the remaining slots.
 
 ## Output
 
 ```
 %USERPROFILE%\coinpoker-handsaver\
-  hands\<ROOM>\<handId>.json     one structured file per hand
-  hands.ndjson                   append-only stream (one hand per line)
+  hands-2026-12-10.ndjson           today's hands, one per line
+  hands-2026-12-09.ndjson.gz        earlier days, compressed (~10x smaller)
+  hands\2026-12-10\<ROOM>\<id>.json  one file per hand (can be turned off
+                                    in Settings > Storage; ~40 KB each)
 ```
+
+Files from older versions (`hands.ndjson`, `hands\<ROOM>\...`) are left as
+they are and are still included when resending hands to the log drain.
 
 Each hand has its `variant` and `game_type` (`PLO` or `NLH`, plus the specific
 variant such as `PLO5`), stakes, dealer seat, players + starting stacks, full board, the
@@ -229,7 +262,10 @@ main.py show-config        show paths, detected log and effective config
 ```
 
 Logs are written to `%APPDATA%\coinpoker-handsaver\handsaver.log` (rotating,
-2 MB × 3).
+2 MB × 3), with a summary line every 5 minutes (hands saved, drain sent /
+queued, open tables). Crash reports go to `%APPDATA%\coinpoker-handsaver\crashes\`;
+after a crash the app restarts itself (at most 3 times an hour,
+`restart_on_crash` in config.json).
 
 ## Notes / limits
 

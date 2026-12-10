@@ -8,7 +8,7 @@ python -m pip install -r requirements.txt
 if errorlevel 1 goto fail
 
 echo === Building standalone exe ===
-python -m PyInstaller --noconfirm --clean --onefile --noconsole --name "CoinPokerHandSaver" --hidden-import "pystray._win32" --hidden-import "pynput.keyboard._win32" --hidden-import "pynput.mouse._win32" --hidden-import "PIL.Image" --hidden-import "win32gui" --hidden-import "win32con" --hidden-import "websockets.sync.client" --hidden-import "tkinter" --hidden-import "tkinter.simpledialog" --hidden-import "tkinter.filedialog" --collect-submodules pystray main.py
+python -m PyInstaller --noconfirm --clean --onefile --noconsole --name "CoinPokerHandSaver" --hidden-import "pystray._win32" --hidden-import "pynput.keyboard._win32" --hidden-import "pynput.mouse._win32" --hidden-import "PIL.Image" --hidden-import "win32gui" --hidden-import "win32con" --hidden-import "websockets.sync.client" --hidden-import "tkinter" --hidden-import "tkinter.simpledialog" --hidden-import "tkinter.filedialog" --hidden-import "tkinter.ttk" --collect-submodules pystray main.py
 if errorlevel 1 goto fail
 
 echo.
