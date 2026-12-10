@@ -571,5 +571,130 @@ class SingleInstanceTests(unittest.TestCase):
         self.assertEqual(r.returncode, 3)
 
 
+class BettingRoundTests(unittest.TestCase):
+    """Event order as CoinPoker logs it (checked against a real main.log)."""
+
+    def play(self, events, seats=("a", "b", "c")):
+        emitted = []
+        asm = Assembler(emitted.append)
+        n = [0]
+
+        def ev(cmd, **bean):
+            n[0] += 1
+            bean.update(gameHandId="7", initTimeStamp=str(n[0]))
+            asm.feed_line(log_line(cmd, bean))
+
+        ev("game.pre_hand_start_info", sbAmount=0.1, bbAmount=0.25)
+        ev("game.seatInfo", seatResponseDataList=[
+            {"seatId": i + 1, "userName": u, "userChips": 10.0}
+            for i, u in enumerate(seats + ("late",))])  # "late" sits down, not dealt
+        for e in events:
+            if e[0] == "seat":
+                _, user, cap, amt = e
+                ev("game.seat", seatId=seats.index(user) + 1, userName=user,
+                   caption=cap, betAmout=amt)
+            elif e[0] == "turn":
+                ev("game.user_turn", whoseTurn=e[1])
+            elif e[0] == "board":
+                ev("game.dealer_cards", dealerCards={"FLOP": [
+                    {"suit": "SPADES", "value": "ACE"}] * 3})
+            elif e[0] == "pot":
+                ev("game.potInfo", roundName=e[1], isRoundEnd=e[2])
+        ev("game.winnerInfo", winnerDataList=[{"potId": 1, "potAmount": 1.0}])
+        ev("game.reset_data")
+        return emitted[0]
+
+    def streets(self, rec):
+        return [(a["street"], a["userName"], a["action"], a.get("implied"))
+                for a in rec["actions"]]
+
+    def test_flop_opening_bet_is_on_the_flop(self):
+        # potInfo(FLOP) arrives only AFTER the flop's first action.
+        rec = self.play([
+            ("seat", "a", "Ante", 0.06), ("pot", "ANTE", False),
+            ("seat", "a", "SB", 0.1), ("pot", "PREFLOP", False),
+            ("seat", "b", "BB", 0.25),
+            ("seat", "a", "Call", 0.25), ("seat", "b", "Check", 0.25),
+            ("pot", "PREFLOP", True), ("board",),
+            ("seat", "a", "Raise", 0.5), ("pot", "FLOP", False),
+            ("seat", "b", "Call", 0.5)], seats=("a", "b"))
+        self.assertEqual(self.streets(rec), [
+            ("PREFLOP", "a", "Ante", None), ("PREFLOP", "a", "SB", None),
+            ("PREFLOP", "b", "BB", None), ("PREFLOP", "a", "Call", None),
+            ("PREFLOP", "b", "Check", None),
+            ("FLOP", "a", "Raise", None), ("FLOP", "b", "Call", None)])
+
+    def test_player_who_sat_down_mid_hand_is_not_listed(self):
+        rec = self.play([("seat", "a", "SB", 0.1), ("seat", "b", "BB", 0.25),
+                         ("seat", "a", "Fold", 0.1)], seats=("a", "b"))
+        self.assertEqual([p["userName"] for p in rec["players"]], ["a", "b"])
+
+    def test_timeout_at_end_of_round_is_a_check(self):
+        rec = self.play([
+            ("seat", "a", "SB", 0.1), ("seat", "b", "BB", 0.25),
+            ("seat", "a", "Call", 0.25), ("seat", "b", "Check", 0.25),
+            ("board",), ("turn", "a"), ("seat", "a", "Check", 0.0),
+            ("turn", "b"), ("pot", "FLOP", True)], seats=("a", "b"))
+        self.assertEqual(self.streets(rec)[-1], ("FLOP", "b", "Check", "timeout"))
+
+    def test_timeout_shown_by_turn_moving_on(self):
+        rec = self.play([
+            ("seat", "a", "SB", 0.1), ("seat", "b", "BB", 0.25),
+            ("turn", "c"), ("seat", "c", "Raise", 1.0),
+            ("turn", "a"), ("turn", "b"), ("seat", "b", "Fold", 0.25)])
+        self.assertIn(("PREFLOP", "a", "Fold", "timeout"), self.streets(rec))
+
+    def test_timed_out_player_who_acts_later_had_called(self):
+        rec = self.play([
+            ("seat", "a", "SB", 0.1), ("seat", "b", "BB", 0.25),
+            ("turn", "c"), ("seat", "c", "Raise", 1.0),
+            ("turn", "a"), ("seat", "b", "Call", 1.0),   # a's call not logged
+            ("board",), ("seat", "a", "Check", 0.0)])
+        acts = rec["actions"]
+        a_pre = [x for x in acts if x["userName"] == "a" and x.get("implied")][0]
+        self.assertEqual((a_pre["action"], a_pre["amount"], a_pre["implied"]),
+                         ("Call", 1.0, "unlogged call"))
+
+
+class OpenTablesTests(unittest.TestCase):
+    """Counting open tables must survive main.log rotation."""
+
+    def setUp(self):
+        import time as _t
+        from coinpoker_handsaver.opentables import OpenTables
+        self.now = _t.mktime((2026, 11, 21, 23, 50, 0, 0, 0, -1))
+        self.t = OpenTables(clock=lambda: self.now)
+
+    def line(self, secs_ago, text):
+        import time as _t
+        ts = _t.strftime("%Y-%m-%d %H:%M:%S", _t.localtime(self.now - secs_ago))
+        self.t.feed_line("{}:000 [info]  [UNITY] {}".format(ts, text))
+
+    def traffic(self, secs_ago, room):
+        self.line(secs_ago, "Stdout: [Method] -> TransformToBean - RoomName - "
+                            "{} cmd - server_lag_value".format(room))
+
+    def test_traffic_counts_without_an_opening_line(self):
+        # After rotation the "Opening new table" lines are in the archive.
+        self.traffic(5, "14R PLO 0.10-0.25 (A) 1")
+        self.traffic(3, "14R NL 0.01-0.02 (A) 2")
+        self.assertEqual(len(self.t.open_rooms()), 2)
+
+    def test_exited_and_silent_tables_are_not_open(self):
+        self.traffic(10, "A 1")
+        self.line(5, "Game table exited - A 1 code=null signal=SIGTERM")
+        self.traffic(600, "B 2")  # silent for 10 minutes
+        self.assertEqual(self.t.open_rooms(), set())
+
+    def test_requested_table_counts_before_any_traffic(self):
+        self.t.mark_requested("C 3")
+        self.assertEqual(self.t.open_rooms(), {"C 3"})
+
+    def test_open_is_confirmed_by_request_line(self):
+        self.line(0, "[openTable] Request for: D 4")
+        self.assertTrue(self.t.open_confirmed("D 4", self.now - 2))
+        self.assertFalse(self.t.open_confirmed("E 5", self.now - 2))
+
+
 if __name__ == "__main__":
     unittest.main()

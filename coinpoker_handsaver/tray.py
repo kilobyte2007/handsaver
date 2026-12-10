@@ -312,6 +312,12 @@ def run_tray(supervisor, logger, hidden=False):
     def refresh_title():
         while not supervisor.stop_event.is_set():
             icon.title = status_text()
+            try:
+                # pystray (Win32) builds the menu once; without this the
+                # status line at the top keeps its first hand count.
+                icon.update_menu()
+            except Exception:
+                pass
             supervisor.stop_event.wait(5)
 
     threading.Thread(target=refresh_title, name="tray-title", daemon=True).start()

@@ -338,6 +338,12 @@ class TableKeeper:
         cfg = self.config.tables
         if not self._cdp.ensure_client():
             return False
+        tracker = self._cdp.tracker
+        if tracker is not None and not tracker.is_caught_up():
+            # Still reading the log: tables that are already open haven't
+            # been seen yet, so the count would be too low.
+            self.status = "waiting for log"
+            return False
         if not self._cdp._wait_for_lobby():
             self.log.warning("CDP lobby did not load")
             return False

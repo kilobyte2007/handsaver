@@ -9,6 +9,7 @@ from .config import app_dir, resolve_log_path
 from .drain import Drain
 from .hands import Assembler
 from .logwatch import LogWatcher
+from .opentables import OpenTables
 from .storage import HandStore, State
 from .tables import TableKeeper
 
@@ -25,6 +26,11 @@ class Supervisor:
         self.watcher = None
         self.keeper = TableKeeper(config, self.state, self.log,
                                   log_path=self.config.log_path)
+        self.open_tables = OpenTables()
+        self.open_tables.is_caught_up = (
+            lambda: bool(self.watcher and self.watcher.status == "watching"))
+        if self.keeper._cdp:
+            self.keeper._cdp.tracker = self.open_tables
         self.stop_event = threading.Event()
         self.monitor_thread = None
         self.paused = False
@@ -94,6 +100,10 @@ class Supervisor:
         self.watcher.start()
 
     def _on_line(self, line):
+        try:
+            self.open_tables.feed_line(line)  # even when paused
+        except Exception as e:
+            self.log.debug("open-table tracking failed: %s", e)
         if self.paused:
             return
         try:

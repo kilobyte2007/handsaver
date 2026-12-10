@@ -220,6 +220,11 @@ class CdpTableOpener:
         self.client = CdpClient(getattr(self.cfg, "cdp_port", 9222), logger)
         self.last_error = None
         self.opened = []
+        # Live open-table tracker fed from the streamed log (see opentables.py).
+        # None when run standalone (CLI): fall back to scanning main.log.
+        self.tracker = None
+        self._open_started = 0.0
+        self.last_open_sent = False
 
     # -- profile / launch ---------------------------------------------------
     def profile_dir(self):
@@ -395,6 +400,8 @@ class CdpTableOpener:
         return None
 
     def _log_has_open_request(self, room, since_pos):
+        if getattr(self, "tracker", None) is not None:
+            return self.tracker.open_confirmed(room, self._open_started)
         if not self.log_path or not self.log_path.exists():
             return False
         try:
@@ -418,6 +425,8 @@ class CdpTableOpener:
         ``Game table exited - <room> code=...``, which is a reliable,
         platform-independent way to know what is open right now.
         """
+        if getattr(self, "tracker", None) is not None:
+            return self.tracker.open_rooms()
         if not self.log_path or not self.log_path.exists():
             return set()
         rooms = set()
@@ -542,6 +551,11 @@ class CdpTableOpener:
             if got:
                 current.add(got)
                 opened.append(got)
+            elif self.last_open_sent:
+                # Unconfirmed, but the client may well have opened it (it
+                # often has). Count it, or we keep opening past the limit.
+                current.add(room)
+            if got or self.last_open_sent:
                 time.sleep(0.8)  # avoid hammering the client with open requests
             return False
 
@@ -569,11 +583,14 @@ class CdpTableOpener:
         """Open a known lobby row in observe mode and confirm it in the log."""
         room = row.get("room") or row.get("id")
         since = self._log_pos()
+        self._open_started = time.time()
+        self.last_open_sent = False
 
         # Primary: the lobby's own handler.
         res = self.client.evaluate(_js(_JS_OPEN_HANDLER, room=room)) or {}
         ok = bool(res.get("ok"))
         if ok:
+            self._sent(room)
             deadline = time.time() + 8
             while time.time() < deadline and not self._log_has_open_request(room, since):
                 time.sleep(0.5)
@@ -590,6 +607,7 @@ class CdpTableOpener:
             self.last_error = "open failed: {}".format(res.get("error"))
             self.log.warning("CDP: %s", self.last_error)
             return None
+        self._sent(room)
         deadline = time.time() + 12
         while time.time() < deadline and not self._log_has_open_request(room, since):
             time.sleep(0.5)
@@ -600,6 +618,13 @@ class CdpTableOpener:
         self.last_error = "no open confirmation for {}".format(room)
         self.log.warning("CDP: %s", self.last_error)
         return None
+
+    def _sent(self, room):
+        """An open request went to the client: count it as open from now on,
+        confirmed or not, so a missed confirmation can't cause extra opens."""
+        self.last_open_sent = True
+        if getattr(self, "tracker", None) is not None:
+            self.tracker.mark_requested(room)
 
     def open_targets(self, targets, game_filter=None):
         """Open every target pattern that is not already open."""
