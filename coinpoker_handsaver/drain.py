@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import app_dir
+from .hands import rebuild_record
 
 SCHEMA = "coinpoker-hand.v1"
 USER_AGENT = "coinpoker-handsaver/2.0"
@@ -319,6 +320,13 @@ class Drain:
                     continue
                 if rec.get("hand_id") is None:
                     continue
+                try:
+                    # Re-parse with the current parser so hands saved by an
+                    # older version go out corrected.
+                    rec = rebuild_record(rec)
+                except Exception as e:
+                    self.log.warning("drain: could not rebuild hand %s: %s",
+                                     rec.get("hand_id"), e)
                 if self.enqueue(rec):
                     count += 1
                 else:

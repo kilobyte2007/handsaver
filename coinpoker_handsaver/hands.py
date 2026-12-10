@@ -13,6 +13,10 @@ SUIT = {"DIAMONDS": "d", "HEARTS": "h", "SPADES": "s", "CLUBS": "c"}
 ACTION_CAPTIONS = {"sb", "bb", "ante", "straddle", "post", "raise", "call",
                    "fold", "check", "bet", "allin", "all-in", "all in",
                    "bringin", "bring-in"}
+# Events after which no more betting happens on the current street.
+ROUND_ENDING_CMDS = {"game.dealer_cards", "game.winnerInfo", "game.reveal_cards",
+                     "game.reset_data"}
+FORCED_BET_CAPTIONS = {"sb", "bb", "ante", "straddle", "post"}
 TS_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d:\d{3})")
 _DEC = json.JSONDecoder()
 
@@ -142,6 +146,8 @@ class Hand:
         self.started_at = None
         self.ended_at = None
         self.street = "PREFLOP"
+        self._turn = None            # userName whose turn it is (game.user_turn)
+        self._implied_folds = {}     # seatId -> (implied action, amount to call)
         self._seen = set()           # dedup keys
         self.raw = []
 
@@ -163,6 +169,10 @@ class Hand:
         if self.started_at is None:
             self.started_at = ts
         self.ended_at = ts
+
+        if cmd in ROUND_ENDING_CMDS or (
+                cmd == "game.potInfo" and bean.get("isRoundEnd")):
+            self._resolve_timeout(ts)
 
         if cmd == "game.pre_hand_start_info":
             self.partial = False
@@ -199,17 +209,25 @@ class Hand:
                         "starting_stack": s.get("userChips"),
                     }
 
-        elif cmd == "game.potInfo":
-            rn = bean.get("roundName")
-            if rn:
-                self.street = rn
+        elif cmd == "game.user_turn":
+            who = bean.get("whoseTurn") or None
+            if self._turn and who != self._turn:
+                # The turn moved on without _turn acting: they timed out.
+                self._resolve_timeout(ts)
+            self._turn = who
 
         elif cmd == "game.dealer_cards":
+            # The street changes here: CoinPoker deals the board right before
+            # the first action of the new street. game.potInfo's roundName is
+            # NOT usable for this - it is only sent after that first action,
+            # so following it put every street's opening bet on the previous
+            # street and left both betting rounds looking unfinished.
             dc = bean.get("dealerCards") or {}
             for street in ("FLOP", "TURN", "RIVER"):
                 cards = fmt_cards(dc.get(street))
                 if cards:
                     self.board[street] = cards
+                    self.street = street
 
         elif cmd == "game.seat":
             cap = (bean.get("caption") or "")
@@ -218,9 +236,24 @@ class Hand:
                 if sid is not None and sid not in self.players and bean.get("userName"):
                     self.players[sid] = {"seatId": sid, "userName": bean.get("userName"),
                                          "userId": None, "starting_stack": None}
+                # Antes and blinds belong to preflop (potInfo calls it "ANTE").
+                street = ("PREFLOP" if cap.lower() in FORCED_BET_CAPTIONS
+                          else self.street)
+                if sid in self._implied_folds and cap.lower() not in FORCED_BET_CAPTIONS:
+                    # A "timed out" player who acts later didn't fold: their
+                    # call just wasn't logged.
+                    implied, to_call = self._implied_folds.pop(sid)
+                    implied.update(action="Call", amount=to_call,
+                                   implied="unlogged call")
+                if bean.get("userName") == self._turn:
+                    self._turn = None
+                elif self._turn and cap.lower() not in FORCED_BET_CAPTIONS:
+                    # Someone else acted while it was still _turn's turn:
+                    # that player's timer ran out first.
+                    self._resolve_timeout(ts)
                 self.actions.append({
                     "order": len(self.actions),
-                    "street": self.street,
+                    "street": street,
                     "seatId": sid,
                     "userName": bean.get("userName"),
                     "action": cap,
@@ -284,6 +317,55 @@ class Hand:
                     "win_type": w.get("winType"),
                 })
 
+    def _resolve_timeout(self, ts):
+        """Record the action of a player whose turn ran out.
+
+        CoinPoker logs no game.seat event when the action timer expires: the
+        round just ends. Without this the hand is left with a betting round
+        that never closes. The client checks for the player when nothing is
+        owed and folds them otherwise.
+        """
+        name, self._turn = self._turn, None
+        if not name:
+            return
+        seat = next((sid for sid, p in self.players.items()
+                     if p.get("userName") == name), None)
+        if seat is None:
+            return
+        street_acts = [a for a in self.actions if a["street"] == self.street]
+        if any(a["seatId"] == seat and a["action"].lower() in ("fold", "allin")
+               for a in self.actions):
+            return
+        committed = {}
+        for a in street_acts:
+            if a["action"].lower() == "ante":  # dead money, not a street bet
+                continue
+            committed[a["seatId"]] = a["amount"] or 0
+        to_call = max(committed.values() or [0])
+        owes = to_call - committed.get(seat, 0) > 1e-9
+        action = {
+            "order": len(self.actions),
+            "street": self.street,
+            "seatId": seat,
+            "userName": name,
+            "action": "Fold" if owes else "Check",
+            "amount": committed.get(seat, 0.0),
+            "stack_after": None,
+            "ts": ts,
+            "implied": "timeout",
+        }
+        self.actions.append(action)
+        if owes:
+            self._implied_folds[seat] = (action, to_call)
+
+    def _players_in_hand(self):
+        """Only seats that posted or acted: someone sitting down mid-hand
+        shows up in seatInfo but was never dealt in."""
+        acted = {a["seatId"] for a in self.actions}
+        if not acted:
+            return [self.players[k] for k in sorted(self.players)]
+        return [self.players[k] for k in sorted(self.players) if k in acted]
+
     def _build_showdown(self):
         seat_user = {sid: p.get("userName") for sid, p in self.players.items()}
         by_user = {}
@@ -319,7 +401,7 @@ class Hand:
             "dealer_seat": self.dealer_seat,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
-            "players": [self.players[k] for k in sorted(self.players)],
+            "players": self._players_in_hand(),
             "board": self.board,
             "actions": self.actions,
             "showdown": self._build_showdown(),
@@ -398,3 +480,21 @@ class Assembler:
     def flush_all(self):
         for key in list(self.open):
             self.flush(key)
+
+
+def rebuild_record(rec):
+    """Re-parse a saved hand from its raw_events with the current parser.
+
+    Lets hands saved by an older, buggier version be fixed on replay. Records
+    without raw_events are returned unchanged.
+    """
+    raw = rec.get("raw_events")
+    if not raw or rec.get("hand_id") is None:
+        return rec
+    h = Hand(str(rec["hand_id"]), rec.get("room"))
+    for ev in raw:
+        h.add(ev.get("cmd"), ev.get("bean"), ev.get("ts"))
+    if not h._authoritative_variant and rec.get("variant"):
+        # The variant may have come from an earlier hand at the same table.
+        h.variant, h.game_type = rec["variant"], rec.get("game_type", h.game_type)
+    return h.to_record()
