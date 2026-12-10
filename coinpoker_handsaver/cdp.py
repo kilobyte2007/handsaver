@@ -528,39 +528,81 @@ class CdpTableOpener:
         self._walk(games, handle, max_scrolls)
         return rows
 
+    @staticmethod
+    def room_game(room):
+        """'plo', 'nlh' or None for a room/table name."""
+        from .hands import detect_variant, game_family
+        fam = game_family(detect_variant(room or ""))
+        return {"PLO": "plo", "NLH": "nlh"}.get(fam)
+
+    @staticmethod
+    def game_quotas(limit, current_by_game):
+        """How many more PLO and NLH tables to open for "both" with a limit.
+
+        The limit is split evenly (PLO gets the odd one); tables already open
+        count toward their own game.
+        """
+        plo_target = (limit + 1) // 2
+        nlh_target = limit // 2
+        return {"plo": max(0, plo_target - current_by_game.get("plo", 0)),
+                "nlh": max(0, nlh_target - current_by_game.get("nlh", 0))}
+
     def open_all(self, limit=None, games=None, max_scrolls=200):
         """Open tables until ``limit`` are open (0 = uncapped).
 
         Opens rows in observe mode as they come into view, so no extra
-        scrolling pass is needed. Returns the rooms opened in this call.
+        scrolling pass is needed. With games="both" and a limit, PLO and NLH
+        are balanced (see game_quotas); if one game runs short, the other
+        fills the remaining slots. Returns the rooms opened in this call.
         """
         games = (games or getattr(self.cfg, "games", "both")).lower()
         limit = getattr(self.cfg, "max_tables", 20) if limit is None else int(limit)
-        current = self._read_open_rooms()
+        current = set(self._read_open_rooms())
         opened = []
+        sent = [0]
 
-        def handle(row, g):
-            if not self._row_matches_games(row, g):
+        def make_handler(cap_for):
+            def handle(row, g):
+                if not self._row_matches_games(row, g):
+                    return False
+                if limit and len(current) >= limit:
+                    return True
+                if cap_for is not None and quota[cap_for] <= 0:
+                    return True
+                room = row.get("room") or row.get("id")
+                if not room or room in current:
+                    return False
+                got = self._open_row(row)
+                if got or self.last_open_sent:
+                    sent[0] += 1
+                    # Unconfirmed opens count too: the client often did open
+                    # them, and not counting them is how we overshoot.
+                    current.add(got or room)
+                    if got:
+                        opened.append(got)
+                    if cap_for is not None:
+                        quota[cap_for] -= 1
+                    time.sleep(0.8)  # don't hammer the client with opens
                 return False
-            if limit and len(current) >= limit:
-                return True
-            room = row.get("room") or row.get("id")
-            if not room or room in current:
-                return False
-            got = self._open_row(row)
-            if got:
-                current.add(got)
-                opened.append(got)
-            elif self.last_open_sent:
-                # Unconfirmed, but the client may well have opened it (it
-                # often has). Count it, or we keep opening past the limit.
-                current.add(room)
-            if got or self.last_open_sent:
-                time.sleep(0.8)  # avoid hammering the client with open requests
-            return False
+            return handle
 
-        self._walk(games, handle, max_scrolls)
+        quota = {}
+        if games == "both" and limit:
+            by_game = {}
+            for room in current:
+                g = self.room_game(room)
+                by_game[g] = by_game.get(g, 0) + 1
+            quota = self.game_quotas(limit, by_game)
+            for g in ("plo", "nlh"):
+                if quota[g] > 0 and len(current) < limit:
+                    self._walk(g, make_handler(g), max_scrolls)
+        if not limit or len(current) < limit:
+            # Uncapped, a single game, or one game ran short: fill up.
+            for g in (("plo", "nlh") if games == "both" and limit else (games,)):
+                if not limit or len(current) < limit:
+                    self._walk(g, make_handler(None), max_scrolls)
         self.opened.extend(opened)
+        self.last_open_sent = bool(sent[0])  # any open request went out
         return opened
 
     # -- public API ---------------------------------------------------------

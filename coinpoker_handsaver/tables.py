@@ -268,9 +268,18 @@ class TableKeeper:
         while self.rejoin_times and now - self.rejoin_times[0] > 3600:
             self.rejoin_times.popleft()
         if len(self.rejoin_times) >= cfg.max_rejoins_per_hour:
-            self.log.warning("rejoin rate limit reached (%d/hour)", cfg.max_rejoins_per_hour)
+            retry = int(3600 - (now - self.rejoin_times[0])) // 60 + 1
+            self.status = "hourly open limit reached; retrying in {} min".format(retry)
+            if not getattr(self, "_rate_warned", False):
+                self._rate_warned = True
+                self.log.warning("table keeper: opened tables %d times in the last "
+                                 "hour (max_rejoins_per_hour); retrying in %d min",
+                                 cfg.max_rejoins_per_hour, retry)
             return False
+        self._rate_warned = False
         if self.last_rejoin and now - self.last_rejoin < cfg.cooldown_seconds:
+            self.status = "waiting {}s between opens".format(
+                int(cfg.cooldown_seconds - (now - self.last_rejoin)) + 1)
             return False
         return True
 
@@ -303,11 +312,17 @@ class TableKeeper:
         while not self.stop_event.is_set():
             try:
                 self.open_windows = self._count_open_tables(cfg)
-                if (self.open_windows < self._expected_count(cfg) and
+                expected = self._expected_count(cfg)
+                if (self.open_windows < expected and
                         getattr(cfg, "auto_open", True) and
                         getattr(cfg, "reopen_closed", True)):
+                    if self.open_windows != getattr(self, "_last_short", None):
+                        self._last_short = self.open_windows
+                        self.log.info("tables: %d open, target %d; opening more",
+                                      self.open_windows, expected)
                     self._recover("missing window", steps)
                 else:
+                    self._last_short = None
                     self.status = "monitoring"
             except Exception as e:
                 self.error = str(e)
@@ -321,10 +336,13 @@ class TableKeeper:
             return
         if self._cdp:
             try:
-                if self._open_via_cdp():
+                result = self._open_via_cdp()
+                if result == "at limit":
+                    return  # nothing to do: don't spend the hourly budget
+                if result:
                     self.last_rejoin = time.time()
                     self.rejoin_times.append(self.last_rejoin)
-                    self.status = "rejoined (cdp)"
+                    self.status = "opened tables"
                     return
             except Exception as e:
                 self.error = str(e)
@@ -346,21 +364,26 @@ class TableKeeper:
             return False
         if not self._cdp._wait_for_lobby():
             self.log.warning("CDP lobby did not load")
+            self.status = "lobby not loaded"
             return False
         limit = getattr(cfg, "max_tables", 20)
         if limit and len(self._cdp._read_open_rooms()) >= limit:
             self.status = "at table limit ({})".format(limit)
-            return True
+            return "at limit"
         targets = getattr(cfg, "targets", None) or []
         if targets:
             opened = self._cdp.open_targets(targets)
         else:
             opened = self._cdp.open_all(limit=limit, games=getattr(cfg, "games", "both"))
-        if opened:
+        if opened or self._cdp.last_open_sent:
+            # Unconfirmed opens count as an attempt too, so the cooldown and
+            # hourly limit still apply to them.
             self.cdp_opens += len(opened)
             self.log.info("CDP opened %d table(s)", len(opened))
             return True
-        self.status = "no more tables to open"
+        self.status = "no unopened tables found in the lobby"
+        self.log.info("table keeper: no unopened %s tables found in the lobby",
+                      getattr(cfg, "games", "both"))
         return False
 
     def _launch_client(self, cfg):
