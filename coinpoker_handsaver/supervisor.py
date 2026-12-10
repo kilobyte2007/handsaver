@@ -143,17 +143,24 @@ class Supervisor:
                 self.log.error("supervisor monitor error: %s", e)
 
     def stop(self):
+        """Shut everything down; one failing step must not skip the rest."""
+        if self.stop_event.is_set() and getattr(self, "_stopped", False):
+            return
         self.stop_event.set()
-        if self.watcher:
-            self.watcher.stop()
-        self.keeper.stop()
-        try:
-            self.asm.flush_all()
-        except Exception as e:
-            self.log.error("final flush failed: %s", e)
-        self.state.persist(force=True)
-        # Stop last: the flush may have spooled more hands for the worker.
-        self.drain.stop()
+        steps = [
+            ("log watcher", lambda: self.watcher and self.watcher.stop()),
+            ("table keeper", self.keeper.stop),
+            ("final flush", self.asm.flush_all),
+            ("state save", lambda: self.state.persist(force=True)),
+            # Stop last: the flush may have spooled more hands for the worker.
+            ("log drain", self.drain.stop),
+        ]
+        for name, step in steps:
+            try:
+                step()
+            except Exception:
+                self.log.exception("%s failed during shutdown", name)
+        self._stopped = True
         self.log.info("stopped. hands saved this session: %d", self.store.count)
 
     def set_paused(self, paused):

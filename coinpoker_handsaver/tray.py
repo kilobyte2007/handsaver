@@ -15,6 +15,25 @@ def make_image():
     return img
 
 
+EXIT_DEADLINE_SECONDS = 20
+
+
+def _exit_deadline(logger, seconds=EXIT_DEADLINE_SECONDS):
+    """Kill the process if a clean shutdown hasn't finished in time."""
+    def force():
+        logger.warning("shutdown took over %ss; forcing exit", seconds)
+        for h in logger.handlers:
+            try:
+                h.flush()
+            except Exception:
+                pass
+        os._exit(0)
+
+    t = threading.Timer(seconds, force)
+    t.daemon = True
+    t.start()
+
+
 def run_tray(supervisor, logger, hidden=False):
     """Run the tray icon; blocks until Exit. `hidden` starts minimized."""
     try:
@@ -238,8 +257,16 @@ def run_tray(supervisor, logger, hidden=False):
             ic.notify("Auto-start", msg)
 
         def exit_app(*_a):
-            supervisor.stop()
-            ic.stop()
+            # Only stop the icon here: run_tray then returns and the caller
+            # shuts the supervisor down off the tray thread. Doing that work
+            # here froze the menu, and any exception (swallowed by pystray)
+            # skipped ic.stop() so the app never exited.
+            logger.info("exit requested from tray")
+            _exit_deadline(logger)
+            try:
+                ic.visible = False
+            finally:
+                ic.stop()
 
         ic.menu = pystray.Menu(
             item(status_text, None, enabled=False),

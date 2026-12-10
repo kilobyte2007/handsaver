@@ -536,5 +536,40 @@ class LogPathTests(unittest.TestCase):
         self.assertFalse(sup._should_switch(self.default_log))  # same file
 
 
+class ShutdownTests(unittest.TestCase):
+    def test_failing_step_does_not_skip_the_rest(self):
+        import threading
+        from coinpoker_handsaver.supervisor import Supervisor
+        sup = Supervisor.__new__(Supervisor)
+        sup.stop_event = threading.Event()
+        sup.log = mock.Mock()
+        sup.watcher = mock.Mock()
+        sup.keeper = mock.Mock()
+        sup.keeper.stop.side_effect = RuntimeError("CDP hung up")
+        sup.asm = mock.Mock()
+        sup.state = mock.Mock()
+        sup.state.persist.side_effect = PermissionError("file in use")
+        sup.drain = mock.Mock()
+        sup.store = mock.Mock(count=3)
+        sup.stop()
+        sup.asm.flush_all.assert_called_once()
+        sup.drain.stop.assert_called_once()
+        sup.stop()  # second call (tray exit + cmd_run finally) is a no-op
+        sup.drain.stop.assert_called_once()
+
+
+class SingleInstanceTests(unittest.TestCase):
+    def test_second_instance_is_refused(self):
+        import subprocess, sys
+        from coinpoker_handsaver import singleinstance
+        d = tempfile.mkdtemp()
+        self.assertTrue(singleinstance.acquire(lock_dir=d))
+        code = ("import sys; from coinpoker_handsaver import singleinstance as s;"
+                "sys.exit(0 if s.acquire(lock_dir=sys.argv[1]) else 3)")
+        r = subprocess.run([sys.executable, "-c", code, d],
+                           cwd=str(Path(__file__).resolve().parent.parent))
+        self.assertEqual(r.returncode, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

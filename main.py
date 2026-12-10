@@ -252,6 +252,17 @@ def main(argv=None):
     write_default_config(getattr(args, "config", None))
     cfg = Config.load(getattr(args, "config", None))
     log = _logger(cfg)
+
+    # Two always-on copies would tail the same log, race on state.json and
+    # double-post to the drain. One-shot commands may run alongside.
+    if args.command in ("run", "headless"):
+        from coinpoker_handsaver import singleinstance
+        if not singleinstance.acquire():
+            log.warning("another instance is already running; exiting")
+            if args.command == "run":
+                singleinstance.notify_already_running()
+            return 0
+
     log.info("CoinPoker Hand Saver v%s starting", __version__)
 
     handlers = {
