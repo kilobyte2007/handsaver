@@ -29,6 +29,8 @@ class Supervisor:
         self.open_tables = OpenTables()
         self.open_tables.is_caught_up = (
             lambda: bool(self.watcher and self.watcher.status == "watching"))
+        self.open_tables.on_change = lambda rooms: self.log.info(
+            "open tables (%d): %s", len(rooms), "; ".join(sorted(rooms)) or "none")
         if self.keeper._cdp:
             self.keeper._cdp.tracker = self.open_tables
         self.stop_event = threading.Event()

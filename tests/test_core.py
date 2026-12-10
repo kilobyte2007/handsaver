@@ -690,6 +690,15 @@ class OpenTablesTests(unittest.TestCase):
         self.t.mark_requested("C 3")
         self.assertEqual(self.t.open_rooms(), {"C 3"})
 
+    def test_late_messages_after_exit_do_not_reopen(self):
+        self.traffic(30, "A 1")
+        self.line(20, "Game table exited - A 1 code=0 signal=null")
+        self.traffic(15, "A 1")  # in-flight / wait-list message after close
+        self.assertEqual(self.t.open_rooms(), set())
+        self.line(10, "[openTable] Request for: A 1")  # really reopened
+        self.traffic(5, "A 1")
+        self.assertEqual(self.t.open_rooms(), {"A 1"})
+
     def test_open_is_confirmed_by_request_line(self):
         self.line(0, "[openTable] Request for: D 4")
         self.assertTrue(self.t.open_confirmed("D 4", self.now - 2))
