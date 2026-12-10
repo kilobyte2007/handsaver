@@ -24,7 +24,7 @@ def run_tray(supervisor, logger, hidden=False):
         logger.error("pystray is required for the tray app: %s", e)
         return False
 
-    from . import autostart
+    from . import autostart, dialogs
     from .config import app_dir
 
     icon = pystray.Icon("coinpoker-handsaver", make_image(),
@@ -63,19 +63,21 @@ def run_tray(supervisor, logger, hidden=False):
         def is_set(name, default):
             return getattr(supervisor.config.tables, name, default) == default
 
-        def dialog(build):
-            """Show a tkinter dialog and return its result (stdlib only)."""
-            try:
-                import tkinter as tk
-                root = tk.Tk()
-                root.withdraw()
-                try:
-                    return build(root)
-                finally:
-                    root.destroy()
-            except Exception as e:
-                logger.error("dialog failed: %s", e)
-                return None
+        def in_background(fn):
+            """Run a menu action that shows a prompt off the tray's thread.
+
+            Blocking the tray thread with a dialog stalls the icon, and the
+            prompt can't take keyboard focus from there.
+            """
+            def wrapped(*_a):
+                def run():
+                    try:
+                        fn()
+                    except Exception:
+                        logger.exception("tray dialog failed")
+                threading.Thread(target=run, name="tray-dialog",
+                                 daemon=True).start()
+            return wrapped
 
         def toggle_saving(_icon, _item):
             supervisor.set_paused(not supervisor.paused)
@@ -89,14 +91,13 @@ def run_tray(supervisor, logger, hidden=False):
             else:
                 supervisor.keeper.stop()
 
-        def custom_tables(*_a):
-            from tkinter import simpledialog
-            value = dialog(lambda root: simpledialog.askinteger(
+        @in_background
+        def custom_tables():
+            value = dialogs.ask_integer(
                 "Max open tables",
-                "How many tables should stay open?\n(0 = uncapped)",
-                parent=root,
-                initialvalue=getattr(supervisor.config.tables, "max_tables", 20),
-                minvalue=0, maxvalue=200))
+                "How many tables should stay open? (0 = uncapped)",
+                initial=getattr(supervisor.config.tables, "max_tables", 20),
+                minvalue=0, maxvalue=200)
             if value is not None:
                 setting("max_tables", int(value))
                 ic.notify("Tables", "Target: {}".format(value or "all tables"))
@@ -150,12 +151,12 @@ def run_tray(supervisor, logger, hidden=False):
             ic.title = status_text()
             ic.notify("Tables", "{} open".format(keeper.open_windows))
 
-        def set_client_path(*_a):
-            from tkinter import filedialog
-            path = dialog(lambda root: filedialog.askopenfilename(
-                title="Select CoinPoker executable", parent=root,
-                filetypes=[("CoinPoker", "CoinPoker*.exe"),
-                           ("Executables", "*.exe"), ("All files", "*.*")]))
+        @in_background
+        def set_client_path():
+            path = dialogs.ask_open_file(
+                "Select CoinPoker executable",
+                [("CoinPoker", "CoinPoker*.exe"),
+                 ("Executables", "*.exe"), ("All files", "*.*")])
             if path:
                 setting("client_path", path)
                 ic.notify("Client", "Using {}".format(path))
@@ -171,12 +172,11 @@ def run_tray(supervisor, logger, hidden=False):
             save_config()
             ic.notify("Log drain", "enabled" if enabled else "disabled")
 
-        def set_drain_endpoint(*_a):
-            from tkinter import simpledialog
-            value = dialog(lambda root: simpledialog.askstring(
+        @in_background
+        def set_drain_endpoint():
+            value = dialogs.ask_string(
                 "Log drain endpoint", "POST URL for saved hands:",
-                parent=root,
-                initialvalue=supervisor.config.drain.endpoint or ""))
+                initial=supervisor.config.drain.endpoint or "")
             if value:
                 supervisor.config.drain.endpoint = value.strip()
                 save_config()
@@ -185,11 +185,11 @@ def run_tray(supervisor, logger, hidden=False):
                     supervisor.drain.start()
                 ic.notify("Log drain", "Endpoint updated")
 
-        def set_drain_token(*_a):
-            from tkinter import simpledialog
-            value = dialog(lambda root: simpledialog.askstring(
-                "Log drain API token", "Bearer token:", parent=root,
-                show="*", initialvalue=supervisor.config.drain.api_token or ""))
+        @in_background
+        def set_drain_token():
+            value = dialogs.ask_string(
+                "Log drain API token", "Bearer token:", show="*",
+                initial=supervisor.config.drain.api_token or "")
             if value is not None:
                 supervisor.config.drain.api_token = value.strip() or None
                 save_config()
