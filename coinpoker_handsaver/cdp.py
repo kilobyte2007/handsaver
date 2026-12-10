@@ -224,11 +224,10 @@ class CdpTableOpener:
     # -- profile / launch ---------------------------------------------------
     def profile_dir(self):
         raw = getattr(self.cfg, "cdp_profile_dir", None)
-        if raw:
-            return Path(os.path.expandvars(os.path.expanduser(raw)))
-        base = self.app_dir or (Path(os.environ.get("APPDATA", str(Path.home())))
-                                if os.name == "nt" else Path.home() / ".coinpoker-handsaver")
-        return Path(base) / "coinpoker-cdp-profile"
+        if raw or not self.app_dir:
+            from .config import cdp_profile_dir
+            return cdp_profile_dir(self.cfg)
+        return Path(self.app_dir) / "coinpoker-cdp-profile"
 
     def source_profile_dir(self):
         raw = getattr(self.cfg, "cdp_source_profile_dir", None)

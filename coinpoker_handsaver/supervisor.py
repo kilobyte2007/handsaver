@@ -3,6 +3,7 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 
 from .config import app_dir, resolve_log_path
 from .drain import Drain
@@ -34,23 +35,12 @@ class Supervisor:
         self.config.hands_dir.mkdir(parents=True, exist_ok=True)
         self.config.ndjson_file.parent.mkdir(parents=True, exist_ok=True)
 
-        self.log_path = resolve_log_path(self.config)
-        if not self.log_path:
+        found = resolve_log_path(self.config)
+        if not found:
             self.log.error("CoinPoker log not found. Set log_path in config.json.")
             self.log.error("Candidates checked include %%APPDATA%%\\CoinPoker\\logs\\main.log")
-        else:
-            self.log.info("using log: %s", self.log_path)
-            self.keeper.log_path = str(self.log_path)
-            if self.keeper._cdp:
-                from pathlib import Path
-                self.keeper._cdp.log_path = Path(self.log_path)
-            self.watcher = LogWatcher(
-                self.log_path, self._on_line, self.state, self.log,
-                poll_interval=self.config.poll_interval_seconds,
-                backfill_on_first_run=self.config.backfill_on_first_run,
-            )
-            if not self._resume_open_hand():
-                self.watcher.start()
+        elif not self._resume_open_hand():
+            self._use_log(found)
 
         self.keeper.start()
         self.drain.start()
@@ -61,6 +51,47 @@ class Supervisor:
         self.monitor_thread = threading.Thread(target=self._monitor_loop,
                                                name="supervisor", daemon=True)
         self.monitor_thread.start()
+
+    # A log must be this much fresher than the one being watched before we
+    # switch, so two clients writing at once don't make us flip-flop.
+    LOG_SWITCH_GRACE_SECONDS = 60
+
+    def _should_switch(self, found):
+        if not self.log_path:
+            return True
+        if Path(found) == Path(self.log_path):
+            return False
+        try:
+            current = os.stat(self.log_path).st_mtime
+        except OSError:
+            return True  # the watched log is gone
+        try:
+            newer = os.stat(found).st_mtime
+        except OSError:
+            return False
+        return newer - current > self.LOG_SWITCH_GRACE_SECONDS
+
+    def _use_log(self, path):
+        """Point the watcher (and the CDP open-confirmation) at ``path``."""
+        path = Path(path)
+        if self.watcher:
+            self.watcher.stop()
+            # Hands half-read from the old log would never complete.
+            self.asm.flush_all()
+            self.log.info("switching to newer CoinPoker log: %s (was %s)",
+                          path, self.log_path)
+        else:
+            self.log.info("using log: %s", path)
+        self.log_path = path
+        self.keeper.log_path = str(path)
+        if self.keeper._cdp:
+            self.keeper._cdp.log_path = path
+        self.watcher = LogWatcher(
+            path, self._on_line, self.state, self.log,
+            poll_interval=self.config.poll_interval_seconds,
+            backfill_on_first_run=self.config.backfill_on_first_run,
+        )
+        self.watcher.start()
 
     def _on_line(self, line):
         if self.paused:
@@ -91,22 +122,14 @@ class Supervisor:
             if self.paused:
                 continue
             try:
-                if not self._watcher_alive():
-                    if not self.log_path or not os.path.exists(self.log_path):
-                        found = resolve_log_path(self.config)
-                        if found:
-                            self.log.info("log appeared: %s", found)
-                            self.log_path = found
-                    if self.log_path and os.path.exists(self.log_path):
-                        if not self.watcher or not self.watcher.log_path == self.log_path:
-                            from .logwatch import LogWatcher
-                            self.watcher = LogWatcher(
-                                self.log_path, self._on_line, self.state, self.log,
-                                poll_interval=self.config.poll_interval_seconds,
-                                backfill_on_first_run=self.config.backfill_on_first_run,
-                            )
-                        self.log.warning("starting/restarting log watcher")
-                        self.watcher.start()
+                # CoinPoker may start writing a different main.log (e.g. once
+                # the CDP opener relaunches it with its own profile): follow it.
+                found = resolve_log_path(self.config)
+                if found and self._should_switch(found):
+                    self._use_log(found)
+                elif not self._watcher_alive() and self.watcher:
+                    self.log.warning("starting/restarting log watcher")
+                    self.watcher.start()
                 if (self.config.tables.enabled and self.keeper.thread and
                         not self.keeper.thread.is_alive()):
                     self.log.warning("table keeper stopped unexpectedly; restarting")

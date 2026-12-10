@@ -144,18 +144,41 @@ def _logs_from_shortcuts():
     return found
 
 
+def cdp_profile_dir(tables_config=None):
+    """The dedicated --user-data-dir the CDP opener launches CoinPoker with."""
+    raw = getattr(tables_config, "cdp_profile_dir", None)
+    if raw:
+        return Path(os.path.expandvars(os.path.expanduser(raw)))
+    return app_dir() / "coinpoker-cdp-profile"
+
+
 def resolve_log_path(config):
-    """Return an existing Path for the configured/detected log, or None."""
-    candidates = []
+    """Return an existing Path for the configured/detected log, or None.
+
+    An explicit ``log_path`` always wins. Otherwise the most recently written
+    candidate is used: when the CDP opener launches CoinPoker with its own
+    ``--user-data-dir``, electron-log writes ``main.log`` inside that profile
+    and the default ``%APPDATA%\\CoinPoker\\logs\\main.log`` goes stale.
+    """
     if config.log_path:
-        candidates.append(Path(os.path.expandvars(os.path.expanduser(config.log_path))))
-    candidates.extend(Path(os.path.expandvars(os.path.expanduser(p)))
-                      for p in config.extra_log_paths)
+        explicit = Path(os.path.expandvars(os.path.expanduser(config.log_path)))
+        if explicit.exists():
+            return explicit
+    candidates = [Path(os.path.expandvars(os.path.expanduser(p)))
+                  for p in config.extra_log_paths]
+    profile = cdp_profile_dir(getattr(config, "tables", None))
+    candidates += [profile / "logs" / "main.log", profile / "main.log"]
     candidates.extend(detect_log_paths())
+
+    best, best_mtime = None, None
     for p in candidates:
-        if p.exists():
-            return p
-    return None
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        if best is None or mtime > best_mtime:  # ties keep the earlier candidate
+            best, best_mtime = p, mtime
+    return best
 
 
 def _shortcut_targets():

@@ -481,5 +481,60 @@ class ResultIntegrityTests(unittest.TestCase):
         self.assertFalse(h.to_record()["partial"])  # winnerInfo arrived
 
 
+class LogPathTests(unittest.TestCase):
+    """CoinPoker launched with --user-data-dir writes main.log in that profile."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.default_log = self.tmp / "CoinPoker" / "logs" / "main.log"
+        self.profile = self.tmp / "cdp-profile"
+        self.profile_log = self.profile / "logs" / "main.log"
+        for p in (self.default_log, self.profile_log):
+            p.parent.mkdir(parents=True)
+            p.write_text("x\n")
+        self.cfg = cfgmod.Config.load(self.tmp / "config.json")
+        self.cfg.tables.cdp_profile_dir = str(self.profile)
+        patcher = mock.patch.object(cfgmod, "detect_log_paths",
+                                    return_value=[self.default_log])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _age(self, path, seconds_ago):
+        import os, time
+        t = time.time() - seconds_ago
+        os.utime(path, (t, t))
+
+    def test_active_cdp_profile_log_beats_stale_default(self):
+        self._age(self.default_log, 3600)
+        self._age(self.profile_log, 1)
+        self.assertEqual(cfgmod.resolve_log_path(self.cfg), self.profile_log)
+
+    def test_default_log_used_when_it_is_the_active_one(self):
+        self._age(self.default_log, 1)
+        self._age(self.profile_log, 3600)
+        self.assertEqual(cfgmod.resolve_log_path(self.cfg), self.default_log)
+
+    def test_explicit_log_path_always_wins(self):
+        self._age(self.default_log, 3600)
+        self.cfg.log_path = str(self.default_log)
+        self.assertEqual(cfgmod.resolve_log_path(self.cfg), self.default_log)
+
+    def test_cdp_opener_uses_same_profile_dir(self):
+        from coinpoker_handsaver.cdp import CdpTableOpener
+        opener = CdpTableOpener(self.cfg.tables, None, mock.Mock())
+        self.assertEqual(opener.profile_dir(), self.profile)
+
+    def test_supervisor_switches_only_when_new_log_is_clearly_fresher(self):
+        from coinpoker_handsaver.supervisor import Supervisor
+        sup = Supervisor.__new__(Supervisor)
+        sup.log_path = self.default_log
+        self._age(self.default_log, 5)
+        self._age(self.profile_log, 1)
+        self.assertFalse(sup._should_switch(self.profile_log))  # both live
+        self._age(self.default_log, 3600)
+        self.assertTrue(sup._should_switch(self.profile_log))   # old one stale
+        self.assertFalse(sup._should_switch(self.default_log))  # same file
+
+
 if __name__ == "__main__":
     unittest.main()
