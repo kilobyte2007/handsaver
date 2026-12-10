@@ -37,6 +37,7 @@ class Supervisor:
         self._persist_thread = None
 
     def start(self):
+        self.started_at = time.time()
         app_dir().mkdir(parents=True, exist_ok=True)
         self.config.hands_dir.mkdir(parents=True, exist_ok=True)
         self.config.ndjson_file.parent.mkdir(parents=True, exist_ok=True)
@@ -149,8 +150,39 @@ class Supervisor:
                     self.log.warning("log drain stopped unexpectedly; restarting")
                     self.drain.thread = None
                     self.drain.start()
+                evicted = self.asm.evict_stale(self.STALE_HAND_SECONDS)
+                if evicted:
+                    self.log.info("flushed %d hand(s) that stopped receiving "
+                                  "events", evicted)
+                self._maybe_log_summary()
             except Exception as e:
                 self.log.error("supervisor monitor error: %s", e)
+
+    STALE_HAND_SECONDS = 600
+    SUMMARY_SECONDS = 300
+
+    def _maybe_log_summary(self, now=None):
+        """One line every 5 minutes instead of a log line per delivered hand."""
+        now = now or time.time()
+        last = getattr(self, "_summary_at", None)
+        if last is None:
+            self._summary_at, self._summary_base = now, self._summary_counts()
+            return
+        if now - last < self.SUMMARY_SECONDS:
+            return
+        saved, sent = self._summary_counts()
+        d = self.drain.stats() if self.drain.enabled else None
+        self.log.info(
+            "last %d min: %d hands saved%s; %d tables open",
+            round((now - last) / 60), saved - self._summary_base[0],
+            "; drain sent {}, {} queued, {} quarantined".format(
+                sent - self._summary_base[1], d["pending"], d["quarantined"])
+            if d else "",
+            len(self.open_tables.open_rooms()))
+        self._summary_at, self._summary_base = now, (saved, sent)
+
+    def _summary_counts(self):
+        return self.store.count, self.drain.sent
 
     def stop(self):
         """Shut everything down; one failing step must not skip the rest."""
@@ -199,6 +231,8 @@ class Supervisor:
         s = self.store.stats()
         s.update({
             "running": not self.stop_event.is_set(),
+            "started_at": getattr(self, "started_at", None),
+            "open_tables": len(self.open_tables.open_rooms()),
             "paused": self.paused,
             "log_path": str(self.log_path) if self.log_path else None,
             "log_status": self.watcher.status if self.watcher else "no log",

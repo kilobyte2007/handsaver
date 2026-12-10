@@ -33,6 +33,9 @@ from coinpoker_handsaver.supervisor import Supervisor
 def build_parser():
     p = argparse.ArgumentParser(description="CoinPoker Hand Saver v" + __version__)
     p.add_argument("--config", help="path to config.json")
+    p.add_argument("--restarted", action="store_true", help=argparse.SUPPRESS)
+    # Top-level too, so older "exe --hidden" auto-start entries still work.
+    p.add_argument("--hidden", action="store_true", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="command")
 
     run = sub.add_parser("run", help="run with system-tray icon")
@@ -45,7 +48,7 @@ def build_parser():
     sub.add_parser("drain-test", help="send one synthetic hand to the drain endpoint")
     replay = sub.add_parser("drain-replay",
                             help="re-enqueue hands from ndjson for delivery")
-    replay.add_argument("--file", help="ndjson file (default: configured hands.ndjson)")
+    replay.add_argument("--file", help="one ndjson file (default: every saved day)")
 
     rec = sub.add_parser("record", help="record a rejoin sequence")
     rec.add_argument("--finish-key", default="f10", help="key that stops recording (default: f10)")
@@ -130,11 +133,15 @@ def cmd_drain_test(args, cfg, log):
 
 def cmd_drain_replay(args, cfg, log):
     from coinpoker_handsaver.drain import Drain
-    path = Path(args.file) if args.file else cfg.ndjson_file
-    if not path.exists():
-        log.error("no such file: %s", path)
-        return 1
-    n = Drain(cfg, log).replay_from_ndjson(path)
+    drain = Drain(cfg, log)
+    if args.file:
+        path = Path(args.file)
+        if not path.exists():
+            log.error("no such file: %s", path)
+            return 1
+        n = drain.replay_from_ndjson(path)
+    else:
+        n = drain.replay_all(cfg.ndjson_file)
     log.info("re-enqueued %d hands; start the app (or run drain-status) to send",
              n)
     return 0
@@ -247,7 +254,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.command:
         args.command = "run"
-        args.hidden = False
 
     write_default_config(getattr(args, "config", None))
     cfg = Config.load(getattr(args, "config", None))
@@ -257,7 +263,8 @@ def main(argv=None):
     # double-post to the drain. One-shot commands may run alongside.
     if args.command in ("run", "headless"):
         from coinpoker_handsaver import singleinstance
-        if not singleinstance.acquire():
+        # After a crash restart the old process may still be exiting.
+        if not singleinstance.acquire(wait_seconds=20 if args.restarted else 0):
             log.warning("another instance is already running; exiting")
             if args.command == "run":
                 singleinstance.notify_already_running()
@@ -280,7 +287,17 @@ def main(argv=None):
         "autostart-status": cmd_autostart,
         "show-config": cmd_show_config,
     }
-    return handlers[args.command](args, cfg, log)
+    from coinpoker_handsaver import crash
+    crash.install_hooks(log)
+    try:
+        return handlers[args.command](args, cfg, log)
+    except Exception:
+        log.critical("fatal error in %s", args.command, exc_info=True)
+        crash.write_report(*sys.exc_info(), context=args.command)
+        if (args.command in ("run", "headless") and cfg.restart_on_crash
+                and crash.can_restart()):
+            crash.relaunch(sys.argv[1:] if argv is None else list(argv), log)
+        return 1
 
 
 if __name__ == "__main__":

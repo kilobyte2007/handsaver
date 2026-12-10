@@ -14,8 +14,22 @@ ERROR_ALREADY_EXISTS = 183
 _handle = None  # kept alive for the life of the process
 
 
-def acquire(lock_dir=None):
-    """Return True if this is the only running instance."""
+def acquire(lock_dir=None, wait_seconds=0):
+    """Return True if this is the only running instance.
+
+    `wait_seconds` keeps retrying, e.g. while a crashed copy is exiting.
+    """
+    import time
+    deadline = time.time() + wait_seconds
+    while True:
+        if _try_acquire(lock_dir):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def _try_acquire(lock_dir=None):
     global _handle
     if _handle is not None:
         return True

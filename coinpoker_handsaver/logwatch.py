@@ -1,7 +1,6 @@
 """Rotation-safe follower for the CoinPoker Electron log."""
 import os
 import threading
-import time
 from pathlib import Path
 
 
@@ -17,7 +16,33 @@ def file_identity(st):
     return [st.st_dev, st.st_ino]
 
 
+def find_rotated(log_path, identity):
+    """The archived copy of a rotated log, found by its file identity.
+
+    electron-log rotates by renaming main.log (e.g. to main.old.log or
+    main.1.log). The renamed file keeps its inode, so we can locate it and
+    read what was written after our last poll but before the rename.
+    """
+    folder = Path(log_path).parent
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return None
+    for p in entries:
+        if p == Path(log_path) or p.suffix == ".gz":
+            continue
+        try:
+            if file_identity(p.stat()) == list(identity):
+                return p
+        except OSError:
+            continue
+    return None
+
+
 class LogWatcher:
+    # Read at most this much per pass so a huge backlog can't stall shutdown.
+    CHUNK = 4 * 1024 * 1024
+
     def __init__(self, log_path, on_line, state, logger, poll_interval=0.5,
                  backfill_on_first_run=True):
         self.log_path = Path(log_path)
@@ -43,6 +68,40 @@ class LogWatcher:
         self.stop_event.set()
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=5)
+
+    def _read_from(self, path, pos, to_eof=False):
+        """Feed complete lines from byte offset `pos`; return the new offset.
+
+        A trailing line without a newline is still being written: leave it
+        for the next pass instead of parsing half a JSON object. `to_eof`
+        also flushes such a tail (used for a rotated file nobody writes to).
+        """
+        with open(path, "rb") as f:
+            f.seek(pos)
+            while not self.stop_event.is_set():
+                data = f.read(self.CHUNK)
+                if not data:
+                    break
+                end = data.rfind(b"\n")
+                if end == -1:
+                    if to_eof and len(data) < self.CHUNK:
+                        end = len(data) - 1
+                    else:
+                        break
+                complete = data[:end + 1]
+                for raw in complete.splitlines():
+                    if self.stop_event.is_set():
+                        break
+                    line = raw.decode("utf-8", errors="replace")
+                    if line.strip():
+                        self.on_line(line)
+                        self.lines_seen += 1
+                pos += len(complete)
+                if len(data) > len(complete):
+                    f.seek(pos)  # re-read the partial line next time
+                    if not to_eof:
+                        break
+        return pos
 
     def _run(self):
         self.status = "starting"
@@ -77,22 +136,27 @@ class LogWatcher:
                     self.log.info("starting at end of log")
                 identity = ident
                 first = False
-            elif ident != identity or st.st_size < pos:
-                self.log.warning("log rotated or truncated; reopening from start")
+            elif ident != identity:
+                old = find_rotated(self.log_path, identity)
+                if old is not None:
+                    try:
+                        self._read_from(old, pos, to_eof=True)
+                        self.log.info("log rotated; finished %s", old.name)
+                    except OSError as e:
+                        self.log.warning("log rotated; could not finish %s: %s",
+                                         old.name, e)
+                else:
+                    self.log.warning("log rotated; archive not found, "
+                                     "lines since the last poll may be missed")
                 pos = 0
                 identity = ident
+            elif st.st_size < pos:
+                self.log.warning("log truncated; reading from start")
+                pos = 0
 
             if st.st_size > pos:
                 try:
-                    with open(self.log_path, encoding="utf-8", errors="replace") as f:
-                        f.seek(pos)
-                        for line in f:
-                            if self.stop_event.is_set():
-                                break
-                            if line.strip():
-                                self.on_line(line)
-                                self.lines_seen += 1
-                        pos = f.tell()
+                    pos = self._read_from(self.log_path, pos)
                     self.state.set_cursor(pos, identity)
                     self.status = "watching"
                     self.error = None

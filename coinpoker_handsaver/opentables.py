@@ -84,6 +84,9 @@ class OpenTables:
     def open_rooms(self):
         now = self.clock()
         with self.lock:
+            for d in (self.last_seen, self.requested, self.confirmed):
+                for r in [r for r, t in d.items() if now - t > 3600]:
+                    del d[r]  # long gone; keep memory flat
             rooms = {r for r, t in self.last_seen.items()
                      if now - t < self.ACTIVE_SECONDS}
             rooms |= {r for r, t in self.requested.items()

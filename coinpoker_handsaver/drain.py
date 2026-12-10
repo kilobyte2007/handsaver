@@ -19,11 +19,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import __version__
 from .config import app_dir
 from .hands import rebuild_record
+from .storage import ndjson_files, open_ndjson
 
 SCHEMA = "coinpoker-hand.v1"
-USER_AGENT = "coinpoker-handsaver/2.0"
+USER_AGENT = "coinpoker-handsaver/" + __version__
 NAME_RE = re.compile(r"^(?P<ts>\d+)-(?P<id>.+?)\.json(?:\.(?P<attempt>\d+))?$")
 
 # Bad request/hand: quarantined immediately instead of burning all retries.
@@ -309,7 +311,7 @@ class Drain:
         """
         count = 0
         skipped = 0
-        with Path(path).open(encoding="utf-8") as f:
+        with open_ndjson(path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -334,6 +336,13 @@ class Drain:
         self.log.info("drain: re-enqueued %d hands from %s (%d partial skipped)",
                       count, path, skipped)
         return count
+
+    def replay_all(self, base):
+        """Replay every ndjson file (legacy, daily and gzipped) for `base`."""
+        total = 0
+        for path in ndjson_files(base):
+            total += self.replay_from_ndjson(path)
+        return total
 
     def stats(self):
         failed_files = len(list(self.failed_dir.glob("*"))) \

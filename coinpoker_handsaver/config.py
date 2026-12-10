@@ -18,7 +18,18 @@ DEFAULT_CONFIG = {
     "backfill_on_first_run": True,
     "write_per_hand_files": True,
     "write_ndjson": True,
+    # One ndjson (and per-hand folder) per day; older days are gzipped.
+    "ndjson_daily": True,
+    "compress_old_days": True,
     "log_level": "INFO",
+    # Tray notifications when something needs attention.
+    "alerts_enabled": True,
+    "alert_no_hands_minutes": 10,   # 0 = never warn about a quiet stream
+    # Relaunch automatically after a crash (at most 3 times an hour).
+    "restart_on_crash": True,
+    # Look for a newer release on GitHub at startup (no data is sent).
+    "update_check": True,
+    "update_repo": "kilobyte2007/handsaver",
     # Durable HTTP drain: every saved hand is POSTed to `endpoint` with a
     # Bearer token. See DRAIN_SPEC.md for the wire format.
     "drain": {
@@ -45,7 +56,7 @@ DEFAULT_CONFIG = {
         "check_interval_seconds": 15,
         "quiet_timeout_seconds": 0,  # 0 = disabled; >0 treats no hands as stuck
         "cooldown_seconds": 60,
-        "max_rejoins_per_hour": 20,
+        "max_rejoins_per_hour": 60,
         "rejoin_sequence_path": None,   # default <app_dir>/rejoin_sequence.json
         "rejoin_sequence": [],          # inline steps; overrides file when non-empty
         "start_rejoin_on_launch": True,
@@ -305,7 +316,7 @@ class TablesConfig:
     check_interval_seconds: int = 15
     quiet_timeout_seconds: int = 0
     cooldown_seconds: int = 60
-    max_rejoins_per_hour: int = 20
+    max_rejoins_per_hour: int = 60
     rejoin_sequence_path: str = None
     rejoin_sequence: list = field(default_factory=list)
     start_rejoin_on_launch: bool = True
@@ -344,7 +355,14 @@ class Config:
     backfill_on_first_run: bool = True
     write_per_hand_files: bool = True
     write_ndjson: bool = True
+    ndjson_daily: bool = True
+    compress_old_days: bool = True
     log_level: str = "INFO"
+    alerts_enabled: bool = True
+    alert_no_hands_minutes: int = 10
+    restart_on_crash: bool = True
+    update_check: bool = True
+    update_repo: str = "kilobyte2007/handsaver"
     drain: DrainConfig = field(default_factory=DrainConfig)
     tables: TablesConfig = field(default_factory=TablesConfig)
 
@@ -395,6 +413,10 @@ class Config:
             t["enabled"] = True
             t["cooldown_seconds"] = 15
             t["max_rejoins_per_hour"] = 120
+        # 20/hour was the old default; with overshoot fixed it only got in
+        # the way of reopening closed tables.
+        if t.get("max_rejoins_per_hour") == 20:
+            t["max_rejoins_per_hour"] = 60
         obj = cls(drain=DrainConfig(**d), tables=TablesConfig(**t), **merged)
         obj._path = path
         return obj

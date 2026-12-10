@@ -11,13 +11,13 @@ VALUE_NAME = "CoinPokerHandSaver"
 def _launch_command():
     exe = sys.executable
     if getattr(sys, "frozen", False):
-        return '"{}" --hidden'.format(exe)
+        return '"{}" run --hidden'.format(exe)
     # Running from source: launch pythonw if available (no console window).
     candidate = os.path.join(os.path.dirname(exe), "pythonw.exe")
     if os.path.exists(candidate):
-        return '"{}" "{}" --hidden'.format(
+        return '"{}" "{}" run --hidden'.format(
             candidate, os.path.abspath(sys.argv[0]))
-    return '"{}" "{}" --hidden'.format(exe, os.path.abspath(sys.argv[0]))
+    return '"{}" "{}" run --hidden'.format(exe, os.path.abspath(sys.argv[0]))
 
 
 def install():

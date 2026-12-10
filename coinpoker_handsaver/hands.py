@@ -5,6 +5,8 @@ this module is pure parsing/assembly and is safe to unit-test on any OS.
 """
 import json
 import re
+import threading
+import time
 
 RANK = {"TWO": "2", "THREE": "3", "FOUR": "4", "FIVE": "5", "SIX": "6",
         "SEVEN": "7", "EIGHT": "8", "NINE": "9", "TEN": "T", "JACK": "J",
@@ -420,9 +422,14 @@ class Assembler:
         is_saved: callable(room, hand_id) -> bool, used to skip already-saved hands.
     """
 
-    def __init__(self, on_hand, is_saved=None):
+    def __init__(self, on_hand, is_saved=None, clock=time.monotonic):
         self.open = {}            # (room, hand_id) -> Hand
-        self.saved = set()        # keys already emitted this process
+        # Keys emitted recently, so late duplicate events for a just-flushed
+        # hand don't start a new one. Bounded: the persistent State is the
+        # long-term dedup.
+        self.saved = {}
+        self.clock = clock
+        self.lock = threading.RLock()
         self.count = 0
         self.on_hand = on_hand
         self._is_saved = is_saved or (lambda room, hid: False)
@@ -432,6 +439,10 @@ class Assembler:
         self.room_variants = {}
 
     def feed(self, cmd, bean, room, ts):
+        with self.lock:
+            self._feed(cmd, bean, room, ts)
+
+    def _feed(self, cmd, bean, room, ts):
         if not isinstance(bean, dict):
             return
         hand_id = (bean.get("gameHandId") or bean.get("gameId")
@@ -456,6 +467,7 @@ class Assembler:
             if known:
                 h.variant, h.game_type = known
             self.open[key] = h
+        h._touched = self.clock()
         h.add(cmd, bean, ts)
         if h._authoritative_variant:
             self.room_variants[room] = (h.variant, h.game_type)
@@ -468,18 +480,34 @@ class Assembler:
             self.feed(cmd, bean, room, ts)
 
     def flush(self, key):
-        h = self.open.pop(key, None)
-        if h is None or not h.raw:
-            return
-        rec = h.to_record()
-        self.on_hand(rec)
-        self.saved.add(key)
-        self.count += 1
-        return rec
+        with self.lock:
+            h = self.open.pop(key, None)
+            if h is None or not h.raw:
+                return
+            rec = h.to_record()
+            self.on_hand(rec)
+            self.saved[key] = None
+            while len(self.saved) > 5000:
+                self.saved.pop(next(iter(self.saved)))
+            self.count += 1
+            return rec
 
     def flush_all(self):
-        for key in list(self.open):
-            self.flush(key)
+        with self.lock:
+            for key in list(self.open):
+                self.flush(key)
+
+    def evict_stale(self, max_idle_seconds=600):
+        """Flush hands that stopped receiving events (table closed mid-hand,
+        missed reset_data). They're saved, flagged partial if incomplete,
+        instead of sitting in memory forever. Returns how many."""
+        with self.lock:
+            now = self.clock()
+            stale = [k for k, h in self.open.items()
+                     if now - getattr(h, "_touched", now) > max_idle_seconds]
+            for key in stale:
+                self.flush(key)
+            return len(stale)
 
 
 def rebuild_record(rec):
