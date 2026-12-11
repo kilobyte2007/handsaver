@@ -394,14 +394,20 @@ class DeadTableTests(unittest.TestCase):
         self.ev(10, "R 4", "game.pre_hand_start_info")
         self.assertEqual(self.t.dead_rooms(), set())
 
-    def test_match_window_is_exact_or_nothing(self):
-        from coinpoker_handsaver.winclose import match_window
-        wins = [(1, "14R NL 0.01-0.02 EV-INRIT-(A) 1943808"),
-                (2, "PLO6 0.05-0.10 BPF-RC-TB (D) 1945219"),
-                (3, "CoinPoker")]
-        self.assertEqual(match_window("PLO6 0.05-0.10 BPF-RC-TB (D) 1945219", wins)[0], 2)
-        self.assertEqual(match_window("Other room 1943808", wins)[0], 1)  # by id
-        self.assertIsNone(match_window("Unknown 1111111", wins))
+    def test_match_process_by_room_argument(self):
+        from coinpoker_handsaver.winclose import match_process
+        exe = r'"C:\Program Files\CoinPoker\resources\unity-resources-win-x64\CoinPoker Game\CoinPoker.exe"'
+        def cmd(room, tid):
+            return (exe + ' "serverIp=x:7001" "roomName={0}" "pipeName={0}" -logFile'
+                    ' "C:\\x\\logs\\table_{1}.log"').format(room, tid)
+        procs = [(10, r'"C:\Program Files\CoinPoker\CoinPoker.exe" --type=renderer'),
+                 (11, cmd("14R NL 0.01-0.02 EV-INRIT-(A) 1943808", "1943808")),
+                 (12, cmd("PLO6 0.05-0.10 BPF-RC-TB (D) 1945219", "1945219"))]
+        self.assertEqual(match_process("PLO6 0.05-0.10 BPF-RC-TB (D) 1945219", procs), 12)
+        self.assertEqual(match_process("Renamed table 1943808", procs), 11)  # by log file
+        self.assertIsNone(match_process("Unknown 1111111", procs))
+        self.assertIsNone(match_process("14R NL 0.01-0.02 EV-INRIT-(A) 1943808",
+                                        procs + [(13, procs[1][1])]))     # ambiguous
 
     def test_keeper_replaces_closes_and_skips_dead_tables(self):
         from coinpoker_handsaver.tables import TableKeeper

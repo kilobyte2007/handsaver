@@ -121,7 +121,8 @@ class OpenTables:
         with self.lock:
             for d in (self.last_seen, self.requested, self.confirmed, self.exited,
                       self.first_seen, self.last_hand, self.quit):
-                for r in [r for r, t in d.items() if now - t > 3600]:
+                for r in [r for r, t in d.items() if now - t > 3600
+                          and now - self.last_seen.get(r, 0) > 3600]:
                     del d[r]  # long gone; keep memory flat
             rooms = {r for r, t in self.last_seen.items()
                      if now - t < self.ACTIVE_SECONDS
