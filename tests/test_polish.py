@@ -355,5 +355,70 @@ class BalancedOpenTests(unittest.TestCase):
         self.assertEqual(sum("PLO" in r for r in opened), 1)
 
 
+class DeadTableTests(unittest.TestCase):
+    """Real pattern from a Windows session: "Table is closed" tables keep
+    pinging (server_lag_value) but deal no hands."""
+
+    def setUp(self):
+        from coinpoker_handsaver.opentables import OpenTables
+        self.now = time.mktime((2026, 12, 11, 5, 0, 0, 0, 0, -1))
+        self.t = OpenTables(clock=lambda: self.now)
+
+    def ev(self, secs_ago, room, cmd):
+        ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.now - secs_ago))
+        self.t.feed_line("{}:000 [info]  [UNITY] Stdout: [Method] -> TransformToBean"
+                         " - RoomName - {} cmd - {}".format(ts, room, cmd))
+
+    def test_server_quit_makes_a_table_dead_immediately(self):
+        self.ev(70, "R 1", "game.pre_hand_start_info")
+        self.ev(60, "R 1", "game.winnerInfo")
+        self.ev(5, "R 1", "game.quit_table")
+        self.ev(1, "R 1", "server_lag_value")
+        self.assertEqual(self.t.dead_rooms(), {"R 1"})
+        self.assertEqual(self.t.open_rooms(), set())   # so it gets replaced
+
+    def test_pings_without_hands_for_10_minutes_is_dead(self):
+        for s in range(900, 0, -30):
+            self.ev(s, "R 2", "server_lag_value")
+        self.assertEqual(self.t.dead_rooms(), {"R 2"})
+
+    def test_briefly_empty_table_is_not_dead(self):
+        self.ev(400, "R 3", "game.pre_hand_start_info")
+        for s in range(390, 0, -30):
+            self.ev(s, "R 3", "game.wait_list_data")   # players left for ~6 min
+        self.assertEqual(self.t.dead_rooms(), set())
+        self.assertEqual(self.t.open_rooms(), {"R 3"})
+
+    def test_hands_after_a_quit_revive_the_table(self):
+        self.ev(30, "R 4", "game.quit_table")
+        self.ev(10, "R 4", "game.pre_hand_start_info")
+        self.assertEqual(self.t.dead_rooms(), set())
+
+    def test_match_window_is_exact_or_nothing(self):
+        from coinpoker_handsaver.winclose import match_window
+        wins = [(1, "14R NL 0.01-0.02 EV-INRIT-(A) 1943808"),
+                (2, "PLO6 0.05-0.10 BPF-RC-TB (D) 1945219"),
+                (3, "CoinPoker")]
+        self.assertEqual(match_window("PLO6 0.05-0.10 BPF-RC-TB (D) 1945219", wins)[0], 2)
+        self.assertEqual(match_window("Other room 1943808", wins)[0], 1)  # by id
+        self.assertIsNone(match_window("Unknown 1111111", wins))
+
+    def test_keeper_replaces_closes_and_skips_dead_tables(self):
+        from coinpoker_handsaver.tables import TableKeeper
+        cfg = cfgmod.Config.load("/nonexistent")
+        keeper = TableKeeper.__new__(TableKeeper)
+        keeper.log = mock.Mock()
+        keeper.dead_replaced, keeper._dead_handled = 0, {}
+        keeper._cdp = mock.Mock(skip_rooms={}, tracker=self.t)
+        self.ev(5, "R 1", "game.quit_table")
+        self.ev(1, "R 1", "server_lag_value")
+        with mock.patch("coinpoker_handsaver.winclose.close_table") as close:
+            keeper._handle_dead_tables(cfg.tables)
+            keeper._handle_dead_tables(cfg.tables)   # acts once per table
+        close.assert_called_once_with("R 1", keeper.log)
+        self.assertIn("R 1", keeper._cdp.skip_rooms)
+        self.assertEqual(keeper.dead_replaced, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

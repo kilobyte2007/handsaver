@@ -231,6 +231,8 @@ class TableKeeper:
         self.launches_done = 0
         self.log_path = log_path
         self.cdp_opens = 0
+        self.dead_replaced = 0
+        self._dead_handled = {}   # room -> time we acted on it
         self._cdp = None
         if (getattr(config.tables, "mode", "cdp") == "cdp" and
                 not getattr(config.tables, "cdp_no_auto", False)):
@@ -311,6 +313,7 @@ class TableKeeper:
 
         while not self.stop_event.is_set():
             try:
+                self._handle_dead_tables(cfg)
                 self.open_windows = self._count_open_tables(cfg)
                 expected = self._expected_count(cfg)
                 if (self.open_windows < expected and
@@ -328,6 +331,35 @@ class TableKeeper:
                 self.error = str(e)
                 self.log.error("table keeper error: %s", e)
             self.stop_event.wait(cfg.check_interval_seconds)
+
+    DEAD_SKIP_SECONDS = 1800  # don't reopen a dead table for 30 minutes
+
+    def _handle_dead_tables(self, cfg):
+        """Replace tables that are connected but no longer deal hands."""
+        tracker = self._cdp.tracker if self._cdp else None
+        if tracker is None:
+            return
+        tracker.DEAD_SECONDS = max(60, int(getattr(cfg, "dead_table_minutes", 10)) * 60)
+        now = time.time()
+        dead = tracker.dead_rooms()
+        for room in dead:
+            if room in self._dead_handled:
+                continue
+            self._dead_handled[room] = now
+            self.dead_replaced += 1
+            self._cdp.skip_rooms[room] = now
+            self.log.info("table %s dealt no hand for %d min (closed by the "
+                          "server?); replacing it", room,
+                          tracker.DEAD_SECONDS // 60)
+            if getattr(cfg, "close_dead_tables", True):
+                from .winclose import close_table
+                try:
+                    close_table(room, self.log)
+                except Exception as e:
+                    self.log.warning("closing %s failed: %s", room, e)
+        for room in [r for r, t in self._dead_handled.items()
+                     if r not in dead and now - t > self.DEAD_SKIP_SECONDS]:
+            del self._dead_handled[room]
 
     def _recover(self, reason, steps):
         """Try CDP first, then fall back to the recorded click sequence."""
@@ -417,6 +449,7 @@ class TableKeeper:
              "rejoins_done": self.rejoins_done,
              "launches_done": self.launches_done,
              "cdp_opens": self.cdp_opens,
+             "dead_replaced": self.dead_replaced,
              "last_rejoin": self.last_rejoin,
              "error": self.error}
         if self._cdp:

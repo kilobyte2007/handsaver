@@ -146,8 +146,9 @@ class LogWatcher:
                         self.log.warning("log rotated; could not finish %s: %s",
                                          old.name, e)
                 else:
-                    self.log.warning("log rotated; archive not found, "
-                                     "lines since the last poll may be missed")
+                    # CoinPoker gzips its archive straight away (main.1.log.gz),
+                    # so only the last fraction of a second can be missed.
+                    self.log.info("log rotated (archive already compressed)")
                 pos = 0
                 identity = ident
             elif st.st_size < pos:

@@ -50,6 +50,11 @@ DEFAULT_CONFIG = {
         "auto_open": True,          # open tables automatically on launch
         "auto_launch": True,        # launch CoinPoker with CDP when it is not running
         "reopen_closed": True,      # top tables back up when one closes
+        # A table that is still connected but deals no hand for this long
+        # (e.g. "Table is closed" by the server) is replaced; its window is
+        # closed too when close_dead_tables is on.
+        "dead_table_minutes": 10,
+        "close_dead_tables": True,
         "client_path": None,        # CoinPoker executable; auto-detected when null
         "window_title_patterns": ["coinpoker", "plo", "nlh", "holdem",
                                   "hold'em", "texas", "table"],
@@ -311,6 +316,8 @@ class TablesConfig:
     auto_open: bool = True
     auto_launch: bool = True
     reopen_closed: bool = True
+    dead_table_minutes: int = 10
+    close_dead_tables: bool = True
     client_path: str = None
     window_title_patterns: list = field(default_factory=list)
     check_interval_seconds: int = 15

@@ -110,6 +110,7 @@ def settings_values(config, autostart_on):
         "games": t.games,
         "auto_open": t.auto_open,
         "reopen_closed": t.reopen_closed,
+        "close_dead_tables": t.close_dead_tables,
         "auto_launch": t.auto_launch,
         "client_path": t.client_path or "",
         "drain_enabled": d.enabled,
@@ -140,7 +141,8 @@ def apply_settings(supervisor, new, autostart=None, logger=None):
 
     table_map = {"max_tables": "max_tables", "games": "games",
                  "auto_open": "auto_open", "reopen_closed": "reopen_closed",
-                 "auto_launch": "auto_launch"}
+                 "auto_launch": "auto_launch",
+                 "close_dead_tables": "close_dead_tables"}
     for src, dst in table_map.items():
         if getattr(t, dst) != new[src]:
             setattr(t, dst, new[src])

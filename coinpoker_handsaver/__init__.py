@@ -9,4 +9,4 @@ enumeration, system tray, auto-start) are imported lazily so the parser can
 be tested anywhere.
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

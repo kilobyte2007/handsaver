@@ -225,6 +225,8 @@ class CdpTableOpener:
         self.tracker = None
         self._open_started = 0.0
         self.last_open_sent = False
+        # Rooms not to (re)open, e.g. tables that went dead: room -> time.
+        self.skip_rooms = {}
 
     # -- profile / launch ---------------------------------------------------
     def profile_dir(self):
@@ -570,7 +572,7 @@ class CdpTableOpener:
                 if cap_for is not None and quota[cap_for] <= 0:
                     return True
                 room = row.get("room") or row.get("id")
-                if not room or room in current:
+                if not room or room in current or self._skipped(room):
                     return False
                 got = self._open_row(row)
                 if got or self.last_open_sent:
@@ -660,6 +662,18 @@ class CdpTableOpener:
         self.last_error = "no open confirmation for {}".format(room)
         self.log.warning("CDP: %s", self.last_error)
         return None
+
+    SKIP_SECONDS = 1800
+
+    def _skipped(self, room):
+        skip = getattr(self, "skip_rooms", None) or {}
+        t = skip.get(room)
+        if t is None:
+            return False
+        if time.time() - t > self.SKIP_SECONDS:
+            skip.pop(room, None)
+            return False
+        return True
 
     def _sent(self, room):
         """An open request went to the client: count it as open from now on,
