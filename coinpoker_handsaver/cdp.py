@@ -64,8 +64,8 @@ class CdpClient:
                 return t
         raise CdpError("no lobby page target found")
 
-    def evaluate(self, expression, target=None):
-        """Evaluate JS in the lobby and return its JSON value."""
+    def call(self, method, params=None, target=None):
+        """Send one DevTools command to a page and return its result."""
         try:
             from websockets.sync.client import connect
         except ImportError as e:
@@ -75,13 +75,10 @@ class CdpClient:
         if not url:
             raise CdpError("lobby target has no webSocketDebuggerUrl")
         try:
-            with connect(url, open_timeout=self.timeout) as ws:
-                ws.send(json.dumps({
-                    "id": 1,
-                    "method": "Runtime.evaluate",
-                    "params": {"expression": expression, "returnByValue": True,
-                               "awaitPromise": True, "userGesture": True},
-                }))
+            with connect(url, open_timeout=self.timeout,
+                         max_size=64 * 1024 * 1024) as ws:
+                ws.send(json.dumps({"id": 1, "method": method,
+                                    "params": params or {}}))
                 while True:
                     msg = json.loads(ws.recv())
                     if msg.get("id") == 1:
@@ -89,8 +86,17 @@ class CdpClient:
         except CdpError:
             raise
         except Exception as e:
-            raise CdpError("CDP evaluate failed: {}".format(e))
-        result = (msg.get("result") or {})
+            raise CdpError("CDP {} failed: {}".format(method, e))
+        if "error" in msg:
+            raise CdpError("CDP {}: {}".format(method, msg["error"]))
+        return msg.get("result") or {}
+
+    def evaluate(self, expression, target=None):
+        """Evaluate JS in the lobby and return its JSON value."""
+        result = self.call("Runtime.evaluate",
+                           {"expression": expression, "returnByValue": True,
+                            "awaitPromise": True, "userGesture": True},
+                           target=target)
         if "exceptionDetails" in result:
             raise CdpError("JS exception: {}".format(
                 result["exceptionDetails"].get("text", "unknown")))
@@ -198,7 +204,7 @@ _JS_OPEN_IPC = r"""(() => {
 # there. Click its "later" button, but only inside a box that talks about
 # an update, so nothing else in the lobby is ever clicked.
 _JS_DISMISS_UPDATE = r"""(() => {
-  const want = /^(download later|update later|remind me later|maybe later|later|not now)$/i;
+  const want = /^(download later|update later|remind me later|maybe later|later|not now|скачать позже|обновить позже|напомнить позже|позже|не сейчас)$/i;
   const text = el => (el.innerText || el.textContent || '').trim();
   const els = [...document.querySelectorAll('button, a, [role="button"], div, span')];
   for (const el of els) {
@@ -209,12 +215,38 @@ _JS_DISMISS_UPDATE = r"""(() => {
     if (!r.width || !r.height) continue;
     let box = el.parentElement, about = false;
     for (let i = 0; box && i < 8 && !about; i++, box = box.parentElement)
-      about = /update|new version/i.test(text(box));
+      about = /update|new version|обновлен|новая версия/i.test(text(box));
     if (!about) continue;
     el.click();
     return t;
   }
   return null;
+})()"""
+
+# What is clickable on screen: for diagnosing screens we get stuck on.
+_JS_SCREEN = r"""(() => {
+  const t = el => (el.innerText || el.textContent || '').trim();
+  const desc = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') +
+    (typeof e.className === 'string' && e.className.trim()
+       ? '.' + e.className.trim().split(/\s+/).join('.') : '');
+  const out = [];
+  for (const el of document.querySelectorAll('*')) {
+    if (out.length >= 80) break;
+    if (el.closest('.table-row')) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const text = t(el);
+    const clickable = el.matches('button, a, [role="button"]') ||
+      getComputedStyle(el).cursor === 'pointer';
+    if (!clickable || !text || text.length > 40) continue;
+    if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer'
+        && t(el.parentElement) === text) continue;  // same button, outer part
+    const chain = [];
+    for (let e = el; e && e !== document.body && chain.length < 8; e = e.parentElement)
+      chain.push(desc(e));
+    out.push({text, chain, html: el.outerHTML.slice(0, 300)});
+  }
+  return {url: location.href, title: document.title, clickable: out};
 })()"""
 
 _JS_USERNAME = r"""(() => {
@@ -382,6 +414,8 @@ class CdpTableOpener:
                                        "log in once in the opened window")
                     self.log.warning("CDP: %s", self.last_error)
                     return False
+                if time.time() + 1.5 >= deadline:
+                    self._log_screen("lobby did not load")
                 # Newer lobbies need the Cash Games tab clicked first.
                 for tab in ("Cash Games", "Poker"):
                     try:
@@ -392,6 +426,36 @@ class CdpTableOpener:
                 self.last_error = str(e)
             time.sleep(1)
         return False
+
+    def screens(self, screenshots=False):
+        """What every CoinPoker page shows: clickable texts and, optionally,
+        a PNG screenshot (base64)."""
+        out = []
+        for t in self.client.page_targets():
+            item = {"url": t.get("url"), "title": t.get("title")}
+            try:
+                item.update(self.client.evaluate(_JS_SCREEN, target=t) or {})
+            except CdpError as e:
+                item["error"] = str(e)
+            if screenshots:
+                try:
+                    item["png"] = self.client.call(
+                        "Page.captureScreenshot", {"format": "png"},
+                        target=t).get("data")
+                except CdpError as e:
+                    item["screenshot_error"] = str(e)
+            out.append(item)
+        return out
+
+    def _log_screen(self, why):
+        try:
+            pages = self.screens()
+        except CdpError:
+            return
+        for p in pages:
+            self.log.warning("%s; CoinPoker page %s shows buttons: %s", why,
+                             p.get("url"),
+                             [c["text"] for c in p.get("clickable") or []][:25])
 
     def dismiss_update_prompt(self):
         """Click "Download later" on CoinPoker's update screen, if shown."""

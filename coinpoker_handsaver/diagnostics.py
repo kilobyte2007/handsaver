@@ -29,6 +29,9 @@ Contents
 - status.json            live status and health at the time of export
 - coinpoker-main-tail.log  the last {tail} lines of CoinPoker's log
                          (table/hand events, incl. player names at those tables)
+- coinpoker-screens/     a screenshot of each CoinPoker window and the
+                         buttons on it (screens.json), if the client was
+                         started by the Hand Saver (debug port open)
 """
 
 
@@ -91,7 +94,31 @@ def build(supervisor=None, config=None, status=None, health=None, folder=None):
         if log_path and Path(log_path).exists():
             z.writestr("coinpoker-main-tail.log",
                        _tail(log_path, COINPOKER_LOG_TAIL_LINES))
+        if config is not None:
+            _add_screens(z, config)
     return path
+
+
+def _add_screens(z, config):
+    import base64
+    from .cdp import CdpClient, CdpTableOpener
+    try:
+        opener = CdpTableOpener.__new__(CdpTableOpener)
+        opener.client = CdpClient(port=config.tables.cdp_port, timeout=5)
+        if not opener.client.available():
+            z.writestr("coinpoker-screens/README.txt",
+                       "CoinPoker's debug port was not open.\n")
+            return
+        pages = opener.screens(screenshots=True)
+    except Exception as e:
+        z.writestr("coinpoker-screens/README.txt", "failed: {}\n".format(e))
+        return
+    for i, p in enumerate(pages, 1):
+        png = p.pop("png", None)
+        if png:
+            z.writestr("coinpoker-screens/page{}.png".format(i),
+                       base64.b64decode(png))
+    z.writestr("coinpoker-screens/screens.json", json.dumps(pages, indent=2))
 
 
 def reveal(path):
