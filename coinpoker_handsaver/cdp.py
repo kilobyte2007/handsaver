@@ -52,6 +52,9 @@ class CdpClient:
         except Exception as e:
             raise CdpError("cannot read CDP targets: {}".format(e))
 
+    def page_targets(self):
+        return [t for t in self.targets() if t.get("type") == "page"]
+
     def lobby_target(self):
         for t in self.targets():
             if t.get("type") == "page" and "lobby" in (t.get("url") or ""):
@@ -189,6 +192,29 @@ _JS_OPEN_IPC = r"""(() => {
   };
   api.send('UNITY_OPEN_GAME_TABLE', payload);
   return {ok:true, method:'ipc', room:d.roomName};
+})()"""
+
+# CoinPoker sometimes starts on an "update available" screen and waits
+# there. Click its "later" button, but only inside a box that talks about
+# an update, so nothing else in the lobby is ever clicked.
+_JS_DISMISS_UPDATE = r"""(() => {
+  const want = /^(download later|update later|remind me later|maybe later|later|not now)$/i;
+  const text = el => (el.innerText || el.textContent || '').trim();
+  const els = [...document.querySelectorAll('button, a, [role="button"], div, span')];
+  for (const el of els) {
+    const t = text(el);
+    if (!t || t.length > 30 || !want.test(t)) continue;
+    if ([...el.children].some(c => want.test(text(c)))) continue; // innermost
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    let box = el.parentElement, about = false;
+    for (let i = 0; box && i < 8 && !about; i++, box = box.parentElement)
+      about = /update|new version/i.test(text(box));
+    if (!about) continue;
+    el.click();
+    return t;
+  }
+  return null;
 })()"""
 
 _JS_USERNAME = r"""(() => {
@@ -345,6 +371,7 @@ class CdpTableOpener:
         expr = r"""(() => ({rows: document.querySelectorAll('.table-row').length,
                       text: (document.body.innerText||'').slice(0,500)}))()"""
         while time.time() < deadline:
+            self.dismiss_update_prompt()
             try:
                 v = self.client.evaluate(expr) or {}
                 if v.get("rows"):
@@ -365,6 +392,24 @@ class CdpTableOpener:
                 self.last_error = str(e)
             time.sleep(1)
         return False
+
+    def dismiss_update_prompt(self):
+        """Click "Download later" on CoinPoker's update screen, if shown."""
+        try:
+            pages = self.client.page_targets()
+        except CdpError:
+            return None
+        for t in pages:
+            try:
+                clicked = self.client.evaluate(_JS_DISMISS_UPDATE, target=t)
+            except CdpError:
+                continue
+            if clicked:
+                self.log.info("CoinPoker showed an update prompt; clicked %r",
+                              clicked)
+                time.sleep(2)
+                return clicked
+        return None
 
     def _rows(self):
         return self.client.evaluate(_JS_ROWS) or []

@@ -426,5 +426,26 @@ class DeadTableTests(unittest.TestCase):
         self.assertEqual(keeper.dead_replaced, 1)
 
 
+class UpdatePromptTests(unittest.TestCase):
+    def test_clicks_later_on_whichever_page_shows_the_prompt(self):
+        from coinpoker_handsaver import cdp
+        opener = cdp.CdpTableOpener.__new__(cdp.CdpTableOpener)
+        opener.log = mock.Mock()
+        opener.client = mock.Mock()
+        opener.client.page_targets.return_value = [{"id": "lobby"}, {"id": "updater"}]
+        opener.client.evaluate.side_effect = [None, "Download later"]
+        with mock.patch.object(cdp.time, "sleep"):
+            self.assertEqual(opener.dismiss_update_prompt(), "Download later")
+        self.assertEqual(opener.client.evaluate.call_args[1]["target"], {"id": "updater"})
+
+    def test_no_client_is_harmless(self):
+        from coinpoker_handsaver import cdp
+        opener = cdp.CdpTableOpener.__new__(cdp.CdpTableOpener)
+        opener.log = mock.Mock()
+        opener.client = mock.Mock()
+        opener.client.page_targets.side_effect = cdp.CdpError("down")
+        self.assertIsNone(opener.dismiss_update_prompt())
+
+
 if __name__ == "__main__":
     unittest.main()
