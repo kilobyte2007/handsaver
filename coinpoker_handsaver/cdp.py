@@ -204,6 +204,15 @@ _JS_OPEN_IPC = r"""(() => {
 # there. Click its "later" button, but only inside a box that talks about
 # an update, so nothing else in the lobby is ever clicked.
 _JS_DISMISS_UPDATE = r"""(() => {
+  // CoinPoker's update screen (any language): .update-container with
+  // "Download Later" as the secondary button next to "Download Now".
+  const visible = e => { const r = e.getBoundingClientRect(); return r.width && r.height; };
+  const later = [...document.querySelectorAll(
+      '.update-action-container button[class*="secondary"]')].filter(visible);
+  if (later.length === 1) {
+    later[0].click();
+    return (later[0].innerText || '').trim() || 'Download Later';
+  }
   const want = /^(download later|update later|remind me later|maybe later|later|not now|скачать позже|обновить позже|напомнить позже|позже|не сейчас)$/i;
   const text = el => (el.innerText || el.textContent || '').trim();
   const els = [...document.querySelectorAll('button, a, [role="button"], div, span')];
