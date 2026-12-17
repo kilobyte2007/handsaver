@@ -222,6 +222,11 @@ With **PLO and NLH** selected and a table limit, the limit is split evenly
 between the two (PLO gets the odd one); if one game has too few tables in the
 lobby, the other fills the remaining slots.
 
+**Minimum big blind** (Settings → Tables, one for PLO and one for NLH) skips
+tables below those stakes; the big blind is read from the table name
+(`0.25-0.50` → 0.50). 0 means any stakes. Tables already open are not closed
+when you raise it.
+
 ## Output
 
 ```

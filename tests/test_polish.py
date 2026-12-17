@@ -447,5 +447,50 @@ class UpdatePromptTests(unittest.TestCase):
         self.assertIsNone(opener.dismiss_update_prompt())
 
 
+class MinBlindTests(unittest.TestCase):
+    def opener(self, plo=0, nlh=0):
+        from coinpoker_handsaver.cdp import CdpTableOpener
+        o = CdpTableOpener.__new__(CdpTableOpener)
+        o.cfg = mock.Mock(min_big_blind_plo=plo, min_big_blind_nlh=nlh)
+        return o
+
+    def test_big_blind_from_real_table_names(self):
+        from coinpoker_handsaver.cdp import CdpTableOpener as O
+        self.assertEqual(O.big_blind("16th-PLO5 0.25-0.50-BPF-RC-TR (D) 1947862"), 0.5)
+        self.assertEqual(O.big_blind("14R NL 0.10-0.25 EV-INRIT-ANTE (A) 1948732"), 0.25)
+        self.assertEqual(O.big_blind("16th-PLO5 1-2-BPF-RC-TR (D) 1949756"), 2)
+        self.assertEqual(O.big_blind("14R NL 0.01-0.02 EV-INRIT-(A) 1943808"), 0.02)
+        self.assertIsNone(O.big_blind("Mystery table 1234567"))
+
+    def test_minimum_is_per_game(self):
+        o = self.opener(plo=0.5, nlh=0.25)
+        row = lambda room: {"room": room}
+        self.assertTrue(o._row_wanted(row("16th-PLO5 0.25-0.50-BPF-RC-TR (D) 1"), "both"))
+        self.assertFalse(o._row_wanted(row("PLO6 0.05-0.10 BPF-RC-TB (D) 2"), "both"))
+        self.assertTrue(o._row_wanted(row("14R NL 0.10-0.25 EV-INRIT-ANTE (A) 3"), "both"))
+        self.assertFalse(o._row_wanted(row("14R NL 0.01-0.02 EV-INRIT-(A) 4"), "both"))
+
+    def test_game_from_lobby_type_or_tab_when_the_name_does_not_say(self):
+        o = self.opener(plo=1, nlh=0.25)
+        room = "14R 0.05-0.10 EV-INRIT-BPR-RC-TB (B) 1946237"
+        self.assertFalse(o._row_wanted({"room": room, "variant": "Texas Holdem"}, "both"))
+        self.assertFalse(o._row_wanted({"room": room}, "nlh"))
+        room2 = "14R 1-2 RIT-ANTE NOLP (A) 1949775"
+        self.assertTrue(o._row_wanted({"room": room2}, "nlh"))
+        self.assertTrue(o._row_wanted({"room": room2}, "both"))  # 2 >= lower min
+
+    def test_zero_means_any_and_unknown_stakes_are_skipped_only_with_a_minimum(self):
+        self.assertTrue(self.opener()._row_wanted({"room": "PLO6 0.05-0.10 (D) 2"}, "both"))
+        self.assertFalse(self.opener(plo=1)._row_wanted({"room": "PLO weird 5"}, "both"))
+
+    def test_settings_accept_decimal_comma(self):
+        from coinpoker_handsaver.dialogs import validate_settings
+        ok = {"max_tables": "8", "alert_no_hands_minutes": "10",
+              "min_big_blind_plo": "0,5", "min_big_blind_nlh": "0"}
+        self.assertEqual(validate_settings(ok), {})
+        self.assertIn("min_big_blind_nlh",
+                      validate_settings(dict(ok, min_big_blind_nlh="cheap")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -47,6 +47,9 @@ DEFAULT_CONFIG = {
         "max_tables": 20,
         # "both" | "plo" | "nlh" — which game types to open.
         "games": "both",
+        # Skip tables whose big blind is below this (0 = any stakes).
+        "min_big_blind_plo": 0,
+        "min_big_blind_nlh": 0,
         "auto_open": True,          # open tables automatically on launch
         "auto_launch": True,        # launch CoinPoker with CDP when it is not running
         "reopen_closed": True,      # top tables back up when one closes
@@ -312,6 +315,8 @@ class TablesConfig:
     enabled: bool = True
     expected_count: int = 1
     max_tables: int = 20
+    min_big_blind_plo: float = 0
+    min_big_blind_nlh: float = 0
     games: str = "both"
     auto_open: bool = True
     auto_launch: bool = True

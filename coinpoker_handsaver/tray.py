@@ -108,6 +108,8 @@ def settings_values(config, autostart_on):
         "tables_enabled": t.enabled,
         "max_tables": t.max_tables,
         "games": t.games,
+        "min_big_blind_plo": t.min_big_blind_plo,
+        "min_big_blind_nlh": t.min_big_blind_nlh,
         "auto_open": t.auto_open,
         "reopen_closed": t.reopen_closed,
         "close_dead_tables": t.close_dead_tables,
@@ -140,6 +142,8 @@ def apply_settings(supervisor, new, autostart=None, logger=None):
             changed.append(key)
 
     table_map = {"max_tables": "max_tables", "games": "games",
+                 "min_big_blind_plo": "min_big_blind_plo",
+                 "min_big_blind_nlh": "min_big_blind_nlh",
                  "auto_open": "auto_open", "reopen_closed": "reopen_closed",
                  "auto_launch": "auto_launch",
                  "close_dead_tables": "close_dead_tables"}

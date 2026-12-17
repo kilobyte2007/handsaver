@@ -569,6 +569,49 @@ class CdpTableOpener:
             return [games.upper(), None]
         return [None]
 
+    _BB_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)(?![\d.])")
+
+    @classmethod
+    def big_blind(cls, room):
+        """Big blind from a table name ('... 0.25-0.50 ...' -> 0.5), or None."""
+        m = cls._BB_RE.search(room or "")
+        return float(m.group(2)) if m else None
+
+    def _minimum_for(self, game):
+        try:
+            return float(getattr(self.cfg, "min_big_blind_" + game, 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _row_game(self, row, games):
+        """'plo'/'nlh' from the name, the lobby's game type or the tab."""
+        room = str(row.get("room") or row.get("id") or "")
+        game = self.room_game(room)
+        if game:
+            return game
+        variant = str(row.get("variant") or "").lower()
+        if "omaha" in variant or "plo" in variant:
+            return "plo"
+        if "hold" in variant or "nlh" in variant:
+            return "nlh"
+        return games if games in ("plo", "nlh") else None
+
+    def _stakes_ok(self, room, game):
+        if game:
+            minimum = self._minimum_for(game)
+        else:  # game unknown: the lower of the two minimums
+            minimum = min(self._minimum_for("plo"), self._minimum_for("nlh"))
+        if minimum <= 0:
+            return True
+        bb = self.big_blind(room)
+        return bb is not None and bb >= minimum - 1e-9
+
+    def _row_wanted(self, row, games):
+        if not self._row_matches_games(row, games):
+            return False
+        room = str(row.get("room") or row.get("id") or "")
+        return self._stakes_ok(room, self._row_game(row, games))
+
     @staticmethod
     def _row_matches_games(row, games):
         """Lenient game-type check; unknown rows are kept (the tab filters)."""
@@ -641,7 +684,7 @@ class CdpTableOpener:
         rows = []
 
         def handle(row, g):
-            if self._row_matches_games(row, g):
+            if self._row_wanted(row, g):
                 rows.append(row)
             return False
 
@@ -683,7 +726,7 @@ class CdpTableOpener:
 
         def make_handler(cap_for):
             def handle(row, g):
-                if not self._row_matches_games(row, g):
+                if not self._row_wanted(row, g):
                     return False
                 if limit and len(current) >= limit:
                     return True

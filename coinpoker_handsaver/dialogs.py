@@ -138,6 +138,8 @@ SETTINGS_FIELDS = (
     ("tables_enabled", "bool", "Manage tables automatically"),
     ("max_tables", "int", "Tables to keep open (0 = all)"),
     ("games", "choice", "Games"),
+    ("min_big_blind_plo", "float", "Minimum big blind for PLO tables (0 = any)"),
+    ("min_big_blind_nlh", "float", "Minimum big blind for NLH tables (0 = any)"),
     ("auto_open", "bool", "Open tables when the app starts"),
     ("reopen_closed", "bool", "Reopen tables that close"),
     ("close_dead_tables", "bool",
@@ -162,6 +164,13 @@ def validate_settings(values):
                 raise ValueError
         except ValueError:
             errors[key] = "Enter a number from {} to {}".format(lo, hi)
+    for key in ("min_big_blind_plo", "min_big_blind_nlh"):
+        try:
+            x = float(str(values.get(key, "0")).strip().replace(",", ".") or 0)
+            if not 0 <= x <= 100000:
+                raise ValueError
+        except ValueError:
+            errors[key] = "Enter a number such as 0.25 (0 = any)"
     endpoint = str(values.get("drain_endpoint") or "").strip()
     if endpoint and not endpoint.lower().startswith(("http://", "https://")):
         errors["drain_endpoint"] = "Must start with https:// (or http://)"
@@ -198,6 +207,7 @@ def settings_window(values, test_drain=None, version=""):
             "autostart": "General", "alerts_enabled": "General",
             "alert_no_hands_minutes": "General", "update_check": "General",
             "tables_enabled": "Tables", "max_tables": "Tables", "games": "Tables",
+            "min_big_blind_plo": "Tables", "min_big_blind_nlh": "Tables",
             "auto_open": "Tables", "reopen_closed": "Tables",
             "close_dead_tables": "Tables",
             "auto_launch": "Tables", "client_path": "Tables",
@@ -321,6 +331,9 @@ def settings_window(values, test_drain=None, version=""):
                 return
             for key in ("max_tables", "alert_no_hands_minutes"):
                 values_out[key] = int(str(values_out[key]).strip())
+            for key in ("min_big_blind_plo", "min_big_blind_nlh"):
+                x = float(str(values_out[key]).strip().replace(",", ".") or 0)
+                values_out[key] = int(x) if x == int(x) else x
             result["value"] = values_out
             root.destroy()
 
